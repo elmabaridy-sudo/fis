@@ -1,5 +1,6 @@
 // Screens: home, teams, players, matches, analyst, integrations, settings.
 import * as db from './db.js';
+import { require as requirePerm } from './access.js';
 import { state, loadMatch, setMatch, analystContext } from './state.js';
 import { $, $$, el, toast, modal, fmt, km, dateFmt, bytes, kpi, empty, download } from './ui.js';
 import { answer, SAMPLE_QUESTIONS } from './analyst.js';
@@ -249,7 +250,13 @@ export const matches = {
   },
 };
 
+const allow = async (perm, action) => {
+  try { await requirePerm(perm, action); return true; }
+  catch (e) { toast(e.message, 'warn', 6000); return false; }
+};
+
 async function deleteMatch(id) {
+  if (!(await allow('events.delete', 'حذف مباراة'))) return;
   for (const store of ['videos', 'tracks', 'calibrations', 'events', 'metrics', 'reports', 'notes']) {
     const rows = await db.byIndex(store, 'matchId', id);
     for (const r of rows) await db.del(store, r.id);
@@ -501,6 +508,7 @@ export const settings = {
       toast(ok ? 'تم تثبيت التخزين' : 'المتصفح لم يمنح التثبيت (قد يحتاج تثبيت التطبيق أولًا)', ok ? 'ok' : 'warn');
     });
     $('#clearAll', root)?.addEventListener('click', async () => {
+      if (!(await allow('data.wipe', 'مسح كل البيانات'))) return;
       if (!confirm('سيتم مسح كل الفرق واللاعبين والمباريات والفيديوهات. متأكد؟')) return;
       for (const s of ['teams', 'players', 'matches', 'videos', 'tracks', 'calibrations', 'events', 'metrics', 'reports', 'notes']) await db.clear(s);
       toast('تم المسح', 'ok');
