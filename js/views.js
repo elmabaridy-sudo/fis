@@ -344,7 +344,10 @@ export const analyst = {
       if (r.missing?.length) bubble.append(el('div', { class: 'evidence' }, ...r.missing.map(m => el('span', { class: 'badge bad' }, 'ناقص: ' + m))));
       if (r.caveat) bubble.append(el('div', { class: 'muted small', style: 'margin-top:6px' }, r.caveat));
       if (r.evidence?.length) {
-        bubble.append(el('div', { class: 'evidence' }, ...r.evidence.map(e => el('span', { class: 'badge blue' }, `${e.label}: ${e.value}`))));
+        bubble.append(el('div', { class: 'evidence' }, ...r.evidence.map(e => {
+          if (e.t != null) return el('a', { class: 'badge blue', href: `#/video?t=${e.t}`, title: 'شاهد هذه اللحظة' }, `${e.label}: ${e.value}`);
+          return el('span', { class: 'badge blue' }, `${e.label}: ${e.value}`);
+        })));
       }
       chat.append(bubble);
       chat.scrollTop = chat.scrollHeight;
