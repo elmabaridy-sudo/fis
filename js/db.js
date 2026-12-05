@@ -2,7 +2,7 @@
 // works with no network. Every module reads and writes through this file.
 
 const DB_NAME = 'fis-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const STORES = {
   meta: { keyPath: 'k' },
@@ -19,6 +19,7 @@ export const STORES = {
   integrations: { keyPath: 'id', indexes: [['category', 'category'], ['status', 'status']] },
   notes: { keyPath: 'id', indexes: [['matchId', 'matchId']] },
   audit: { keyPath: 'id', indexes: [['ts', 'ts']] },
+  detections: { keyPath: 'id', indexes: [['matchId', 'matchId']] },
 };
 
 let _db = null;
