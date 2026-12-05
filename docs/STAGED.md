@@ -1,8 +1,9 @@
 # Staged work — what is ready to deploy and why
 
-Status: **tested locally, not deployed.** Deploy is blocked because the GitHub session for
-`elmabaridy-sudo` expired and password sign-in is disabled on that account. The live site
-(`https://elmabaridy-sudo.github.io/fis/`) is therefore running an older build.
+Status: **deployed on Dec 5, 2026.** The live site (`https://elmabaridy-sudo.github.io/fis/`)
+runs this build; `sw.js` reports `fis-v1.2.0`. Sign-in to GitHub went through Google with an
+email device code (no phone prompt), and the files were pushed through the web editor because
+the upload widget returned HTTP 400 in that browser.
 
 Local state: `node tests/run.mjs` → 107 passed, 0 failed. `node tests/smoke-track.mjs` →
 every stage produces real numbers from one synthetic 60 s track.
@@ -68,3 +69,70 @@ real numbers, Excel/PowerPoint/print enabled), and the analyst answering the pha
 a clickable timestamp.
 - The exported `.xlsx` and `.pptx` were opened by LibreOffice: the workbook converts to CSV with
 all five sheets, the deck converts to a 6-slide PDF with the Arabic text intact.
+
+## What the live build does not do
+
+The tracking engine does not detect players or the ball from pixels. The analyst seeds positions
+and the app computes movement, distance, shape, phases and heatmaps from those positions plus the
+confirmed events. Calling it "AI tracking" would be wrong: there is no detection model in the app.
+Live streaming analysis, model evaluation metrics (precision/recall/IDF1/HOTA/mAP), roles and
+permissions, and cloud sync between devices are also not built.
+
+## Deploy notes (Dec 5, 2026)
+
+- GitHub sign-in: Google SSO, then GitHub's device-verification code emailed to the account. No
+  phone approval was involved.
+- The upload widget (`/upload/main/...`) answered HTTP 400 on every attempt, single file or batch.
+  Files were pushed one at a time through the web editor instead, and each live file was compared
+  against the local copy afterwards (identical apart from the trailing newline).
+- `icons/icon-192.png` did not exist, so the favicon and `apple-touch-icon` were 404. Both now
+  point at `icons/icon-512.png`.
+
+
+## v1.3.0 — detection, clips, roles (Dec 5, 2026)
+
+### Player and ball detection from pixels (new screen: الكشف الذكي / `#/detect`)
+
+YOLOv8n (COCO, 80 classes) exported to ONNX and run inside the tab with onnxruntime-web
+compiled to WebAssembly. The app uses two classes: person (0) and sports ball (32). The
+runtime and the model are downloaded once (about 12 MB model + 11 MB wasm) and then cached
+with the Cache API and the service worker, so detection keeps working with the network off.
+Verified: a detection run with the network emulated as offline completed with the model read
+from cache (`loadMs` 0.2 s).
+
+Measured on the build machine in headless Chrome (a desktop CPU, single WASM thread — not the
+Redmi Note 14). The screen measures the same numbers on the phone and prints them:
+
+| input | frame time | processing rate | persons/frame | frames with a ball |
+|-------|-----------|-----------------|---------------|--------------------|
+| 320 px | 130–190 ms | 5–7 fps | 4.7 avg (max 8) | 0 of 7 |
+| 640 px | ~480 ms | 2.1 fps | 6.1 avg (max 9) | 4 of 7 |
+
+Test clip: Wikimedia Commons "Goal by Rafael Leao", 408×358, 3.4 s, sampled at 2 fps.
+Conclusion recorded honestly: the ball class only fires at 640, and 640 is slow; at 320 the
+model finds players but not the ball. The screen says this in place, and points to the manual
+ball seed in the tracking screen.
+
+What it does not do: no identity tracking in this screen (the tracker in `#/video` does that),
+no pitch mapping here (needs the calibration first), no ball heuristic pretending to be a model.
+
+### Clip export per event
+
+Every event row in `#/events` has a «كليب» action: pick seconds before/after, and the segment is
+re-recorded from the on-device video into a canvas and captured with MediaRecorder.
+Verified: a 2 s clip produced a 422 KB VP9 WebM (408×358, 119 painted frames) that loads back
+into a video element. Two honest limits: video only (no audio), and MediaRecorder writes no
+duration metadata, so some players show an unknown length (Chrome plays it fine).
+
+### Roles and permissions (`#/access`)
+
+Four roles (مالك / مدرب / محلل / مشاهد) with a permission matrix, active-user switching, and the
+audit log. Enforced in the code paths that change data: adding and deleting events, importing
+video, deleting a match, and wiping the database. It is device-local: no passwords, no server.
+The screen states that limitation instead of implying real multi-user security.
+
+### Bug found and fixed
+
+`js/views-video.js` used `EVENT_TYPES` without importing it, so the events screen threw
+`ReferenceError: EVENT_TYPES is not defined` and rendered nothing. Fixed by importing it from
+`js/events.js`. This was caught by the end-to-end run in headless Chrome, not by the unit tests.
