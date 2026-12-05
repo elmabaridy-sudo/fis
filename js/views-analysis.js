@@ -1,0 +1,420 @@
+// Analysis screens: heatmaps, physical, tactical, set pieces, comparison, reports.
+import * as db from './db.js';
+import { state, heatFor, passingNet, superiorityMap, recompute } from './state.js';
+import { $, $$, el, toast, fmt, km, timeFmt, empty, confBadge, kpi, download, bar } from './ui.js';
+import { drawPitch, pitchMapper, zones, thirdOf, channelOf } from './core/pitch.js';
+import { drawHeatmap, occupancyStats, spatialEntropy } from './core/heatmap.js';
+import { BANDS } from './core/metrics.js';
+import { EVENT_TYPES } from './events.js';
+import { ratePlayer } from './analyst.js';
+import { buildReport, reportHTML, eventsCSV, metricsCSV, reportJSON } from './report.js';
+
+const dims = () => state.match?.pitch ?? { length: 105, width: 68 };
+const trackPlayers = () => state.track?.players ?? [];
+const nameOf = tid => state.players.find(p => p.trackId === tid)?.name ?? trackPlayers().find(p => p.id === tid)?.label ?? tid;
+
+function requireTrack(msg = 'لا يوجد تتبع لهذه المباراة.') {
+  return empty(`${msg} ابدأ من صفحة تحليل الفيديو: استورد الفيديو، اعاير الملعب، ثم تتبّع اللاعبين.`,
+    '<button class="btn" data-go="video">تحليل الفيديو</button>');
+}
+
+/* ---------------- HEATMAPS ---------------- */
+export const heat = {
+  title: 'الخرائط الحرارية',
+  async render() {
+    if (!state.track) return requireTrack();
+    const sel = state._heatSel ?? 'team';
+    const half = state._heatHalf ?? 'all';
+    const opts = [{ id: 'team', label: 'الفريق (فريقنا)' }, ...trackPlayers().map(p => ({ id: p.id, label: `${p.label} — ${p.team === 'A' ? 'فريقنا' : 'الخصم'}` }))];
+    return `
+      <div class="between"><h2>الخرائط الحرارية واحتلال المساحات</h2>
+        <div class="row">
+          <select id="heatSel">${opts.map(o => `<option value="${o.id}" ${sel === o.id ? 'selected' : ''}>${o.label}</option>`).join('')}</select>
+          <select id="heatHalf">
+            <option value="all" ${half === 'all' ? 'selected' : ''}>المباراة كاملة</option>
+            <option value="first" ${half === 'first' ? 'selected' : ''}>الشوط الأول</option>
+            <option value="second" ${half === 'second' ? 'selected' : ''}>الشوط الثاني</option>
+          </select>
+        </div></div>
+      <div class="card" style="margin-top:10px">
+        <canvas id="heatCanvas" class="pitch" width="1050" height="680"></canvas>
+      </div>
+      <div id="heatStats" class="grid g4" style="margin-top:10px"></div>
+      <div class="card" style="margin-top:10px">
+        <h3>توزيع الوقت على مناطق الملعب</h3>
+        <div id="zoneTable" class="table-wrap"></div>
+      </div>`;
+  },
+  mount(root) {
+    const paint = () => {
+      const sel = $('#heatSel', root).value;
+      const half = $('#heatHalf', root).value;
+      const cv = $('#heatCanvas', root);
+      const c = cv.getContext('2d');
+      drawPitch(c, cv.width, cv.height, dims(), { showGrid: true, gridCell: 10 });
+      const m = pitchMapper(cv.width, cv.height, dims());
+      const frames = (state.track.frames ?? []).filter(f => {
+        if (half === 'all') return true;
+        const hb = state.match?.halfBreak;
+        if (!hb) return true;
+        return half === 'first' ? f.t < hb : f.t >= hb;
+      });
+      const ids = sel === 'team' ? trackPlayers().filter(p => p.team === 'A').map(p => p.id) : [sel];
+      const pts = [];
+      for (const f of frames) for (const id of ids) {
+        const p = f.pos?.[id];
+        if (p && p[2] > 0.15) pts.push({ x: p[0], y: p[1], w: 1 });
+      }
+      if (!pts.length) { toast('لا توجد نقاط في هذه الفترة', 'warn'); return; }
+      const g = state.heatCache['__tmp'] ?? null;
+      const grid = buildGridFrom(pts);
+      drawHeatmap(c, grid, m);
+      const st = occupancyStats(grid, dims());
+      const ent = spatialEntropy(grid);
+      $('#heatStats', root).innerHTML =
+        kpi('نقاط متتبعة', pts.length) + kpi('تغطية المساحة', st.coveragePct + '%') +
+        kpi('الثلث الهجومي', st.third.att + '%') + kpi('انتشار (Entropy)', ent);
+      $('#zoneTable', root).innerHTML = `<table><thead><tr><th>المنطقة</th><th>النسبة</th></tr></thead><tbody>
+        <tr><td>الثلث الدفاعي</td><td>${st.third.def}%</td></tr>
+        <tr><td>الثلث الأوسط</td><td>${st.third.mid}%</td></tr>
+        <tr><td>الثلث الهجومي</td><td>${st.third.att}%</td></tr>
+        ${st.channels.map((v, i) => `<tr><td>القناة ${i + 1} ${['(يسار)', '(عمق أيسر)', '(وسط)', '(عمق أيمن)', '(يمين)'][i]}</td><td>${v}%</td></tr>`).join('')}
+      </tbody></table>`;
+    };
+    $('#heatSel', root)?.addEventListener('change', paint);
+    $('#heatHalf', root)?.addEventListener('change', paint);
+    paint();
+  },
+};
+
+function buildGridFrom(points) {
+  // local grid build (kept here so the view does not depend on cache state)
+  const cell = 2, nx = Math.ceil(dims().length / cell), ny = Math.ceil(dims().width / cell);
+  const grid = new Float32Array(nx * ny);
+  for (const p of points) {
+    const ix = Math.max(0, Math.min(nx - 1, Math.floor(p.x / cell)));
+    const iy = Math.max(0, Math.min(ny - 1, Math.floor(p.y / cell)));
+    grid[iy * nx + ix] += 1;
+  }
+  // light box blur
+  const out = new Float32Array(grid.length);
+  for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+    let s = 0, n = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const yy = y + dy, xx = x + dx;
+      if (yy < 0 || xx < 0 || yy >= ny || xx >= nx) continue;
+      s += grid[yy * nx + xx]; n++;
+    }
+    out[y * nx + x] = s / n;
+  }
+  let max = 0; for (const v of out) if (v > max) max = v;
+  return { nx, ny, cell, dims: dims(), grid: out, max, total: points.length };
+}
+
+/* ---------------- PHYSICAL ---------------- */
+export const physical = {
+  title: 'الأداء البدني',
+  async render() {
+    if (!state.track) return requireTrack('لا توجد بيانات بدنية بدون تتبع.');
+    if (!state.calib) return empty('المعايرة مطلوبة لحساب المسافات. اعاير الملعب أولًا.', '<button class="btn" data-go="video">المعايرة</button>');
+    const pp = state.physical?.perPlayer ?? {};
+    const rows = Object.entries(pp).map(([tid, v]) => ({ tid, v, name: nameOf(tid) }))
+      .filter(r => r.v.distance > 0).sort((a, b) => b.v.distance - a.v.distance);
+    if (!rows.length) return empty('لم يُحسب أي مسافة — تحقق من التتبع والمعايرة.');
+    const maxD = Math.max(...rows.map(r => r.v.distance));
+    const team = Object.values(state.physical.team)[0];
+
+    return `
+      <div class="between"><h2>الأداء البدني</h2><span class="muted small">من إحداثيات الملعب · هامش الخطأ مذكور لكل لاعب</span></div>
+      ${team ? `<div class="grid g4" style="margin-top:10px">
+        ${kpi('متوسط المسافة', km(team.distance) + ' كم')}
+        ${kpi('متوسط الانطلاقات', fmt(team.sprints))}
+        ${kpi('جري عالي السرعة', fmt(team.hsrDistance) + ' م')}
+        ${kpi('هامش الخطأ', '±' + team.margin + '%')}
+      </div>` : ''}
+      <div class="card" style="margin-top:12px">
+        <h3>ترتيب اللاعبين</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>اللاعب</th><th>المسافة</th><th></th><th>جري عالي</th><th>انطلاقات</th><th>أقصى سرعة</th><th>تغطية</th><th>الثقة</th></tr></thead>
+          <tbody>${rows.map(r => `<tr>
+            <td>${r.name}</td><td class="mono">${km(r.v.distance)} كم</td>
+            <td style="width:120px">${bar(r.v.distance, maxD)}</td>
+            <td class="mono">${fmt(r.v.hsrDistance)} م</td><td class="mono">${r.v.sprints}</td>
+            <td class="mono">${fmt(r.v.maxSpeed)} كم/س</td>
+            <td class="mono">${Math.round(r.v.coverage * 100)}%</td>
+            <td>${confBadge(r.v.marginPct)}</td></tr>`).join('')}</tbody></table></div>
+      </div>
+
+      <div class="grid g2" style="margin-top:12px">
+        ${rows.slice(0, 4).map(r => `
+          <div class="card">
+            <div class="between"><h3>${r.name}</h3>${confBadge(r.v.marginPct)}</div>
+            <table><tbody>
+              ${BANDS.map(b => `<tr><td>${b.name}</td><td class="mono">${fmt(r.v.distanceByBand[b.id])} م</td>
+                <td style="width:110px">${bar(r.v.distanceByBand[b.id], r.v.distance)}</td></tr>`).join('')}
+              <tr><td>تسارعات</td><td class="mono">${r.v.accels}</td><td></td></tr>
+              <tr><td>تباطؤات</td><td class="mono">${r.v.decels}</td><td></td></tr>
+              <tr><td>معدل العمل</td><td class="mono">${fmt(r.v.workRate)} م/د</td><td></td></tr>
+            </tbody></table>
+            ${r.v.halves ? `<p class="muted small" style="margin-top:6px">الشوط الأول ${km(r.v.halves.first.distance)} كم · الثاني ${km(r.v.halves.second.distance)} كم</p>` : ''}
+          </div>`).join('')}
+      </div>
+
+      <div class="warnbox" style="margin-top:12px">
+        هذه الأرقام محسوبة بإسقاط ثنائي الأبعاد من كاميرا واحدة بعد المعايرة. الهامش المعروض يجمع خطأ المعايرة
+        (${state.calib ? fmt(state.calib.rms, 2) + ' م' : '—'}) + معدل أخذ العينات + نسبة تغطية التتبع + قفزات التتبع المستبعدة.
+        لا تُستخدم لقرارات حمل بدني حاسمة بدون تأكيد GPS.
+      </div>`;
+  },
+  mount() {},
+};
+
+/* ---------------- TACTICAL ---------------- */
+export const tactical = {
+  title: 'التحليل التكتيكي',
+  async render() {
+    if (!state.track) return requireTrack();
+    const f = state.formation;
+    const shape = state.shape;
+    const sup = superiorityMap();
+    return `
+      <div class="between"><h2>التحليل التكتيكي</h2><span class="muted small">${state.track.frames.length} إطار متتبع</span></div>
+
+      <div class="grid g4" style="margin-top:10px">
+        ${kpi('التشكيل التقديري', f?.ok ? f.shape : '—', f?.ok ? (f.note ?? '') : (f?.reason ?? ''))}
+        ${kpi('عرض الفريق', shape ? fmt(shape.width) + ' م' : '—')}
+        ${kpi('عمق الفريق', shape ? fmt(shape.depth) + ' م' : '—')}
+        ${kpi('التراص', shape ? fmt(shape.compactness) + ' م' : '—')}
+      </div>
+
+      <div class="grid g2" style="margin-top:12px">
+        <div class="card">
+          <h3>متوسط المواضع والخطوط</h3>
+          <canvas id="avgPitch" class="pitch" width="820" height="530"></canvas>
+          ${f?.ok ? `<p class="muted small" style="margin-top:6px">الخطوط: ${f.lines.join(' - ')} · المسافات بين الخطوط: ${f.gaps.join(' م / ')} م</p>` : `<p class="muted small">${f?.reason ?? ''}</p>`}
+        </div>
+        <div class="card">
+          <h3>عرض وعمق الفريق عبر الوقت</h3>
+          <canvas id="shapeChart" width="820" height="300" style="width:100%"></canvas>
+          <p class="muted small">الخط الأخضر: العرض · الأزرق: العمق · كل نقطة إطار متتبع.</p>
+          ${state.pressing?.ok ? `<div class="okbox" style="margin-top:8px">الضغط: ${state.pressing.label} · استعادة في الثلث الهجومي ${state.pressing.highPct}% · متوسط ارتفاع ${state.pressing.avgRecoveryX} م</div>` : '<p class="muted small">الضغط يحتاج تتبع الكرة لحساب أماكن الاستعادة.</p>'}
+        </div>
+      </div>
+
+      <div class="grid g2" style="margin-top:12px">
+        <div class="card">
+          <h3>التفوق العددي حسب الثلث</h3>
+          ${sup ? `<table><thead><tr><th>الثلث</th><th>فريقنا</th><th>الخصم</th></tr></thead><tbody>
+            ${Object.entries(sup).map(([z, t]) => `<tr><td>${({ def: 'دفاعي', mid: 'أوسط', att: 'هجومي' })[z] ?? z}</td>
+              <td>${t.A ?? 0}%</td><td>${t.B ?? 0}%</td></tr>`).join('')}</tbody></table>` : '<p class="muted small">غير متاح</p>'}
+        </div>
+        <div class="card">
+          <h3>شبكة التمريرات</h3>
+          ${(() => {
+            const net = passingNet();
+            const links = net.topLinks.filter(([, n]) => n > 0);
+            if (!links.length) return '<p class="muted small">لا توجد تمريرات مؤكدة بعد. سجّل التمريرات في صفحة الأحداث.</p>';
+            return `<table><thead><tr><th>من</th><th>إلى</th><th>عدد</th></tr></thead><tbody>
+              ${links.map(([k, n]) => { const [a, b] = k.split('>'); return `<tr><td>${state.players.find(p => p.id === a)?.name ?? a}</td><td>${state.players.find(p => p.id === b)?.name ?? b}</td><td>${n}</td></tr>`; }).join('')}
+            </tbody></table>`;
+          })()}
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <h3>قراءة تكتيكية من البيانات</h3>
+        <ul class="small" style="line-height:2;padding-right:16px">
+          ${shape ? `<li>كتلة الفريق تقع عند ${shape.blockHeight}% من طول الملعب (${shape.blockHeight > 55 ? 'مرتفعة' : shape.blockHeight > 40 ? 'متوسطة' : 'منخفضة'}).</li>` : ''}
+          ${shape ? `<li>عرض ${fmt(shape.width)} م ± ${fmt(shape.widthSd)} — ${shape.width > 42 ? 'فريق يلعب بعرض كبير ويستغل الأطراف' : 'فريق يلعب بمساحة ضيقة ويميل للعمق'}.</li>` : ''}
+          ${f?.ok ? `<li>تقدير التشكيل ${f.shape} من متوسط مواضع ${f.players ?? state.track.players.length} لاعبًا متتبعًا.</li>` : ''}
+          ${state.occupancy ? `<li>تغطية المساحات ${state.occupancy.coveragePct}% من خلايا الملعب، وثلث هجومي ${state.occupancy.third.att}%.</li>` : ''}
+        </ul>
+      </div>`;
+  },
+  mount(root) {
+    const cv = $('#avgPitch', root);
+    if (cv) {
+      const c = cv.getContext('2d');
+      drawPitch(c, cv.width, cv.height, dims(), { showGrid: false });
+      const m = pitchMapper(cv.width, cv.height, dims());
+      const ap = state.averagePositions ?? {};
+      const teamIds = trackPlayers().filter(p => p.team === 'A').map(p => p.id);
+      for (const [id, a] of Object.entries(ap)) {
+        if (!teamIds.includes(id)) continue;
+        c.beginPath(); c.arc(m.X(a.x), m.Y(a.y), 12, 0, Math.PI * 2);
+        c.fillStyle = 'rgba(57,217,138,.85)'; c.fill();
+        c.fillStyle = '#04120b'; c.font = 'bold 10px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.fillText(trackPlayers().find(p => p.id === id)?.label ?? '', m.X(a.x), m.Y(a.y));
+      }
+    }
+    const ch = $('#shapeChart', root);
+    if (ch && state.shape?.series?.length) {
+      const c = ch.getContext('2d');
+      const s = state.shape.series;
+      const w = ch.width, h = ch.height, pad = 28;
+      c.clearRect(0, 0, w, h);
+      c.strokeStyle = '#22314a'; c.beginPath(); c.moveTo(pad, h - pad); c.lineTo(w - 8, h - pad); c.stroke();
+      const maxY = Math.max(...s.map(p => Math.max(p.width, p.depth))) * 1.15 || 60;
+      const X = i => pad + (i / Math.max(1, s.length - 1)) * (w - pad - 8);
+      const Y = v => h - pad - (v / maxY) * (h - pad * 2);
+      for (const [key, color] of [['width', '#39d98a'], ['depth', '#4aa8ff']]) {
+        c.beginPath(); c.strokeStyle = color; c.lineWidth = 2;
+        s.forEach((p, i) => i ? c.lineTo(X(i), Y(p[key])) : c.moveTo(X(i), Y(p[key])));
+        c.stroke();
+      }
+      c.fillStyle = '#8fa3bf'; c.font = '11px sans-serif'; c.textAlign = 'right';
+      c.fillText('متر', pad - 4, 14);
+      c.fillText(fmt(maxY, 0), pad - 4, 26);
+    }
+  },
+};
+
+/* ---------------- SET PIECES ---------------- */
+export const setpiece = {
+  title: 'الكرات الثابتة',
+  async render() {
+    if (!state.match) return empty('اختر مباراة أولًا.');
+    const sp = state.events.filter(e => ['corner', 'free_kick', 'penalty', 'throw_in'].includes(e.type) && e.status !== 'rejected');
+    const goalsSP = state.events.filter(e => e.type === 'goal' && e.fromSetPiece);
+    const by = {};
+    for (const e of sp) by[e.type] = (by[e.type] ?? 0) + 1;
+    return `
+      <div class="between"><h2>تحليل الكرات الثابتة</h2><span class="muted small">${sp.length} حالة مسجلة</span></div>
+      <div class="grid g4" style="margin-top:10px">
+        ${kpi('ركنيات', by.corner ?? 0)}${kpi('ركلات حرة', by.free_kick ?? 0)}
+        ${kpi('رميات تماس', by.throw_in ?? 0)}${kpi('أهداف من ثابتة', goalsSP.length)}
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h3>خريطة أماكن التنفيذ</h3>
+        <canvas id="spPitch" class="pitch" width="1050" height="680"></canvas>
+        <p class="muted small" style="margin-top:6px">كل نقطة موضع تنفيذ كرة ثابتة (بالأمتار). اللون: أخضر فريقنا · أزرق الخصم.</p>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h3>السجل</h3>
+        <div class="table-wrap"><table><thead><tr><th>الوقت</th><th>النوع</th><th>الفريق</th><th>اللاعب</th><th>الموقع</th><th>النتيجة</th></tr></thead>
+        <tbody>${sp.length ? sp.map(e => `<tr><td class="mono">${timeFmt(e.t)}</td><td>${EVENT_TYPES[e.type]?.name}</td>
+          <td>${e.team === 'B' ? 'الخصم' : 'فريقنا'}</td><td>${state.players.find(p => p.id === e.playerId)?.name ?? '—'}</td>
+          <td class="muted">${e.x != null ? fmt(e.x, 0) + '، ' + fmt(e.y, 0) : '—'}</td>
+          <td>${e.outcome ? e.outcome : (e.fromSetPiece ? 'كرة ثابتة' : '—')}</td></tr>`).join('')
+          : '<tr><td colspan="6" class="muted">لا توجد كرات ثابتة مسجلة. سجّلها من صفحة الأحداث.</td></tr>'}</tbody></table></div>
+        <p class="muted small" style="margin-top:8px">لتحليل التمركز والتحركات داخل الكرة الثابتة، سجّل الكرة الثابتة ثم استخدم صفحة الخرائط الحرارية على الفترة الزمنية الخاصة بها.</p>
+      </div>`;
+  },
+  mount(root) {
+    const cv = $('#spPitch', root);
+    if (!cv) return;
+    const c = cv.getContext('2d');
+    drawPitch(c, cv.width, cv.height, dims());
+    const m = pitchMapper(cv.width, cv.height, dims());
+    for (const e of state.events.filter(x => ['corner', 'free_kick', 'penalty', 'throw_in'].includes(x.type) && x.x != null)) {
+      c.beginPath(); c.arc(m.X(e.x), m.Y(e.y), 6, 0, Math.PI * 2);
+      c.fillStyle = e.team === 'B' ? '#4aa8ff' : '#39d98a'; c.fill();
+    }
+  },
+};
+
+/* ---------------- COMPARE ---------------- */
+export const compare = {
+  title: 'المقارنات',
+  async render() {
+    if (!state.match) return empty('اختر مباراة أولًا.');
+    const opts = state.players.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+    return `
+      <h2>مقارنة اللاعبين</h2>
+      <div class="row" style="margin-top:10px">
+        <label class="field">اللاعب الأول<select id="c1">${opts}</select></label>
+        <label class="field">اللاعب الثاني<select id="c2">${opts}</select></label>
+        <button class="btn small" id="doCompare">قارن</button>
+      </div>
+      <div id="cmpOut" style="margin-top:12px"></div>`;
+  },
+  mount(root) {
+    const run = () => {
+      const a = state.players.find(p => p.id === $('#c1', root).value);
+      const b = state.players.find(p => p.id === $('#c2', root).value);
+      if (!a || !b) return;
+      if (a.id === b.id) { toast('اختر لاعبين مختلفين', 'warn'); return; }
+      const evA = state.events.filter(e => e.playerId === a.id && e.status !== 'rejected');
+      const evB = state.events.filter(e => e.playerId === b.id && e.status !== 'rejected');
+      const phA = state.physical?.perPlayer?.[a.trackId] ?? null;
+      const phB = state.physical?.perPlayer?.[b.trackId] ?? null;
+      const rA = ratePlayer({ events: evA, physical: phA });
+      const rB = ratePlayer({ events: evB, physical: phB });
+      const row = (label, va, vb) => `<tr><td>${label}</td><td class="mono">${va}</td><td class="mono">${vb}</td></tr>`;
+      $('#cmpOut', root).innerHTML = `
+        <div class="card"><div class="table-wrap"><table>
+          <thead><tr><th>المؤشر</th><th>${a.name}</th><th>${b.name}</th></tr></thead><tbody>
+          ${row('التقييم', rA.ok ? rA.rating + '/10' : '—', rB.ok ? rB.rating + '/10' : '—')}
+          ${row('أحداث مسجلة', evA.length, evB.length)}
+          ${row('تمريرات ناجحة', evA.filter(e => e.type === 'pass').length, evB.filter(e => e.type === 'pass').length)}
+          ${row('تمريرات خاطئة', evA.filter(e => e.type === 'pass_fail').length, evB.filter(e => e.type === 'pass_fail').length)}
+          ${row('تسديدات', evA.filter(e => ['shot', 'shot_on'].includes(e.type)).length, evB.filter(e => ['shot', 'shot_on'].includes(e.type)).length)}
+          ${row('استعادات', evA.filter(e => e.type === 'recovery').length, evB.filter(e => e.type === 'recovery').length)}
+          ${row('فقدان الكرة', evA.filter(e => e.type === 'loss').length, evB.filter(e => e.type === 'loss').length)}
+          ${row('المسافة (كم)', phA ? km(phA.distance) : '—', phB ? km(phB.distance) : '—')}
+          ${row('أقصى سرعة', phA ? fmt(phA.maxSpeed) : '—', phB ? fmt(phB.maxSpeed) : '—')}
+          ${row('انطلاقات', phA?.sprints ?? '—', phB?.sprints ?? '—')}
+          ${row('هامش الخطأ', phA ? '±' + phA.marginPct + '%' : '—', phB ? '±' + phB.marginPct + '%' : '—')}
+        </tbody></table></div></div>
+        <div class="grid g2" style="margin-top:10px">
+          <div class="card"><h3>${a.name}</h3><p class="small">${rA.ok ? rA.reasons.join('<br>') : rA.note}</p></div>
+          <div class="card"><h3>${b.name}</h3><p class="small">${rB.ok ? rB.reasons.join('<br>') : rB.note}</p></div>
+        </div>`;
+    };
+    $('#doCompare', root)?.addEventListener('click', run);
+    run();
+  },
+};
+
+/* ---------------- REPORTS ---------------- */
+export const reports = {
+  title: 'التقارير',
+  async render() {
+    if (!state.match) return empty('اختر مباراة أولًا.');
+    const saved = await db.byIndex('reports', 'matchId', state.matchId);
+    return `
+      <div class="between"><h2>التقارير</h2>
+        <div class="row">
+          <button class="btn small" id="build">بناء التقرير</button>
+          <button class="btn small ghost" id="print" disabled>طباعة / PDF</button>
+          <button class="btn small ghost" id="csv" disabled>أحداث CSV</button>
+          <button class="btn small ghost" id="csv2" disabled>مؤشرات CSV</button>
+          <button class="btn small ghost" id="json" disabled>JSON</button>
+        </div></div>
+      <p class="muted small" style="margin-top:6px">التقرير يُبنى من بيانات هذه المباراة فقط: الأحداث المؤكدة + المؤشرات المحسوبة من التتبع.</p>
+      <div class="card" style="margin-top:10px;padding:0;overflow:hidden">
+        <iframe id="preview" style="width:100%;height:70vh;border:0;background:#fff"></iframe>
+      </div>
+      ${saved.length ? `<p class="muted small" style="margin-top:8px">${saved.length} تقرير محفوظ سابقًا لهذه المباراة.</p>` : ''}`;
+  },
+  mount(root) {
+    let current = null;
+    const enable = on => ['print', 'csv', 'csv2', 'json'].forEach(id => { const b = $('#' + id, root); if (b) b.disabled = !on; });
+    $('#build', root)?.addEventListener('click', async () => {
+      current = buildReport({
+        match: state.match, team: state.team, players: state.players, events: state.events,
+        physical: state.physical, shape: state.formation, occupancy: state.occupancy,
+        summary: state.summary, pressing: state.pressing, calib: state.calib,
+      });
+      const html = reportHTML(current);
+      $('#preview', root).srcdoc = html;
+      enable(true);
+      await db.put('reports', {
+        matchId: state.matchId, createdAt: current.generatedAt,
+        summary: current.summary, players: current.rows.length, events: current.events.length,
+      });
+      toast('تم بناء التقرير', 'ok');
+    });
+    $('#print', root)?.addEventListener('click', () => {
+      if (!current) return;
+      const w = window.open('', '_blank');
+      if (!w) { toast('المتصفح منع النافذة — استخدم تحميل HTML', 'warn'); return; }
+      w.document.write(reportHTML(current));
+      w.document.close();
+      setTimeout(() => w.print(), 400);
+    });
+    $('#csv', root)?.addEventListener('click', () => current && download(`fis-events-${Date.now()}.csv`, eventsCSV(current), 'text/csv;charset=utf-8'));
+    $('#csv2', root)?.addEventListener('click', () => current && download(`fis-metrics-${Date.now()}.csv`, metricsCSV(current), 'text/csv;charset=utf-8'));
+    $('#json', root)?.addEventListener('click', () => current && download(`fis-report-${Date.now()}.json`, reportJSON(current), 'application/json'));
+  },
+};
