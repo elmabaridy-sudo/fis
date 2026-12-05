@@ -7,7 +7,8 @@ import { drawHeatmap, occupancyStats, spatialEntropy } from './core/heatmap.js';
 import { BANDS } from './core/metrics.js';
 import { EVENT_TYPES } from './events.js';
 import { ratePlayer } from './analyst.js';
-import { buildReport, reportHTML, eventsCSV, metricsCSV, reportJSON } from './report.js';
+import { phaseReport } from './core/phases.js';
+import { buildReport, reportHTML, eventsCSV, metricsCSV, reportJSON, buildWorkbook, buildDeck } from './report.js';
 
 const dims = () => state.match?.pitch ?? { length: 105, width: 68 };
 const trackPlayers = () => state.track?.players ?? [];
@@ -177,6 +178,7 @@ export const tactical = {
     const f = state.formation;
     const shape = state.shape;
     const sup = superiorityMap();
+    const pr = phaseReport(state.track, dims());
     return `
       <div class="between"><h2>التحليل التكتيكي</h2><span class="muted small">${state.track.frames.length} إطار متتبع</span></div>
 
@@ -219,6 +221,22 @@ export const tactical = {
             </tbody></table>`;
           })()}
         </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <h3>مراحل اللعب والتحولات والكرات الثانية</h3>
+        <div class="grid g4" style="margin-top:8px">
+          ${kpi('حيازة فريقنا', pr.share ? pr.share.A + '%' : '—', pr.share ? 'من ' + pr.coverage + '% من الإطارات' : 'الكرة لم تكن معروفة بما يكفي')}
+          ${kpi('عدد التحولات', pr.transitionCount, pr.unconfirmedChanges ? pr.unconfirmedChanges + ' لمسة لم تُحتسب (أقل من 2 ثانية)' : 'كل تغيير مصحوب بسيطرة 2 ثانية أو أكثر')}
+          ${kpi('استعادها فريقنا', pr.wonByUs)}
+          ${kpi('الكرات الثانية', pr.secondBallCount, pr.secondBallCount ? 'فريقنا ' + pr.secondBallsWon + ' · الخصم ' + (pr.secondBallCount - pr.secondBallsWon) : '')}
+        </div>
+        ${pr.phases.length ? `<table style="margin-top:10px"><thead><tr><th>البداية</th><th>الفريق</th><th>المدة</th><th>الثلث</th></tr></thead><tbody>
+          ${pr.phases.slice(0, 12).map(x => `<tr><td><a href="#/video?t=${x.start}" title="افتح المقطع عند هذه اللحظة">${timeFmt(x.start)}</a></td><td>${x.team === 'A' ? 'فريقنا' : x.team === 'B' ? 'الخصم' : '—'}</td><td>${x.seconds} ث</td><td>${({ defensive: 'دفاعي', middle: 'أوسط', final: 'هجومي' })[x.third] ?? '—'}${x.thirdPct ? ` <span class="muted small">(${x.thirdPct.defensive}/${x.thirdPct.middle}/${x.thirdPct.final}%)</span>` : ''}</td></tr>`).join('')}
+        </tbody></table>` : ''}
+        ${pr.transitions.length ? `<div style="margin-top:10px"><p class="muted small">التحولات (اضغط الوقت لتشاهد اللحظة):</p>
+          <p class="small" style="line-height:2">${pr.transitions.slice(0, 12).map(x => `<a href="#/video?t=${x.t}" style="display:inline-block;margin:2px 4px;padding:2px 8px;border:1px solid var(--line);border-radius:12px;text-decoration:none">${timeFmt(x.t)} · ${x.from === 'A' ? 'فريقنا' : 'الخصم'} ← ${x.to === 'A' ? 'فريقنا' : 'الخصم'}</a>`).join('')}</p></div>` : ''}
+        ${pr.notes.map(n => `<p class="muted small">${n}</p>`).join('')}
       </div>
 
       <div class="card" style="margin-top:12px">
@@ -380,6 +398,8 @@ export const reports = {
           <button class="btn small ghost" id="csv" disabled>أحداث CSV</button>
           <button class="btn small ghost" id="csv2" disabled>مؤشرات CSV</button>
           <button class="btn small ghost" id="json" disabled>JSON</button>
+          <button class="btn small ghost" id="xlsx" disabled>Excel</button>
+          <button class="btn small ghost" id="pptx" disabled>PowerPoint</button>
         </div></div>
       <p class="muted small" style="margin-top:6px">التقرير يُبنى من بيانات هذه المباراة فقط: الأحداث المؤكدة + المؤشرات المحسوبة من التتبع.</p>
       <div class="card" style="margin-top:10px;padding:0;overflow:hidden">
@@ -389,12 +409,13 @@ export const reports = {
   },
   mount(root) {
     let current = null;
-    const enable = on => ['print', 'csv', 'csv2', 'json'].forEach(id => { const b = $('#' + id, root); if (b) b.disabled = !on; });
+    const enable = on => ['print', 'csv', 'csv2', 'json', 'xlsx', 'pptx'].forEach(id => { const b = $('#' + id, root); if (b) b.disabled = !on; });
     $('#build', root)?.addEventListener('click', async () => {
       current = buildReport({
         match: state.match, team: state.team, players: state.players, events: state.events,
-        physical: state.physical, shape: state.formation, occupancy: state.occupancy,
+        physical: state.physical, shape: state.shape, occupancy: state.occupancy,
         summary: state.summary, pressing: state.pressing, calib: state.calib,
+        phases: state.track ? phaseReport(state.track, state.match?.pitch ?? { length: 105, width: 68 }) : null,
       });
       const html = reportHTML(current);
       $('#preview', root).srcdoc = html;
@@ -416,5 +437,17 @@ export const reports = {
     $('#csv', root)?.addEventListener('click', () => current && download(`fis-events-${Date.now()}.csv`, eventsCSV(current), 'text/csv;charset=utf-8'));
     $('#csv2', root)?.addEventListener('click', () => current && download(`fis-metrics-${Date.now()}.csv`, metricsCSV(current), 'text/csv;charset=utf-8'));
     $('#json', root)?.addEventListener('click', () => current && download(`fis-report-${Date.now()}.json`, reportJSON(current), 'application/json'));
+    $('#xlsx', root)?.addEventListener('click', () => {
+      if (!current) return;
+      const bytes = buildWorkbook(current);
+      download(`fis-report-${Date.now()}.xlsx`, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      toast('ملف Excel جاهز (4-5 أوراق)', 'ok');
+    });
+    $('#pptx', root)?.addEventListener('click', () => {
+      if (!current) return;
+      const bytes = buildDeck(current);
+      download(`fis-report-${Date.now()}.pptx`, bytes, 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+      toast('عرض PowerPoint جاهز', 'ok');
+    });
   },
 };
