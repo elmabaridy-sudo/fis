@@ -282,15 +282,23 @@ async function matchForm() {
       <p class="muted small">أبعاد الملعب مهمة لحساب المسافات والسرعات بدقة.</p>`,
     actions: [
       { label: 'إنشاء', onClick: async () => {
-        const away = $('#mAway').value.trim();
+        // Snapshot every field synchronously: the modal may close before awaits resolve.
+        const away = ($('#mAway')?.value ?? '').trim();
         if (!away) { toast('اسم الخصم مطلوب', 'err'); return false; }
         const teamId = $('#mTeam').value;
+        const f = {
+          date: $('#mDate').value, competition: ($('#mComp')?.value ?? '').trim(),
+          venue: ($('#mVenue')?.value ?? '').trim(),
+          len: Number($('#mL')?.value) || 105, wid: Number($('#mW')?.value) || 68,
+          half: $('#mHalf')?.value ? Number($('#mHalf').value) : null,
+        };
         const team = await db.get('teams', teamId);
+        if (!team) { toast('الفريق غير موجود', 'err'); return false; }
         const rec = await db.put('matches', {
-          teamId, home: team.name, away, date: $('#mDate').value, competition: $('#mComp').value.trim(),
-          venue: $('#mVenue').value.trim(),
-          pitch: { length: Number($('#mL').value) || 105, width: Number($('#mW').value) || 68 },
-          halfBreak: $('#mHalf').value ? Number($('#mHalf').value) : null,
+          teamId, home: team.name, away, date: f.date, competition: f.competition,
+          venue: f.venue,
+          pitch: { length: f.len, width: f.wid },
+          halfBreak: f.half,
           createdAt: new Date().toISOString(),
         });
         await setMatch(rec.id);
