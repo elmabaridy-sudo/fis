@@ -6,9 +6,11 @@ import { seedIntegrations } from './integrations.js';
 import * as core from './views.js';
 import * as vid from './views-video.js';
 import * as an from './views-analysis.js';
+import { coach } from './views-coach.js';
 
 const ROUTES = {
   home: core.home,
+  coach,
   matches: core.matches,
   video: vid.video,
   events: vid.events,
@@ -25,7 +27,7 @@ const ROUTES = {
   settings: core.settings,
 };
 
-const ORDER = ['home', 'matches', 'video', 'events', 'physical', 'heat', 'tactical', 'setpiece', 'compare', 'reports', 'analyst', 'teams', 'players', 'integrations', 'settings'];
+const ORDER = ['home', 'coach', 'matches', 'video', 'events', 'physical', 'heat', 'tactical', 'setpiece', 'compare', 'reports', 'analyst', 'teams', 'players', 'integrations', 'settings'];
 
 let currentView = null;
 
