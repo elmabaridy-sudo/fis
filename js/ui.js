@@ -25,6 +25,17 @@ export function toast(msg, kind = 'info', ms = 3200) {
   setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 400); }, ms);
 }
 
+// Runs a modal action and closes the dialog only after it settles. Handlers read form
+// fields after awaits, so closing first (the old behaviour) broke every async action.
+export async function runModalAction(onClick, close, btn) {
+  if (btn) btn.disabled = true;
+  let r;
+  try { r = await onClick?.(); } catch (err) { console.error(err); r = false; }
+  if (btn) btn.disabled = false;
+  if (r !== false) close();
+  return r;
+}
+
 export function modal({ title, body, actions = [], wide = false }) {
   const back = el('div', { class: 'modal-back' });
   const box = el('div', { class: 'modal' + (wide ? ' wide' : '') });
@@ -34,7 +45,7 @@ export function modal({ title, body, actions = [], wide = false }) {
   box.append(content);
   if (actions.length) {
     const foot = el('div', { class: 'modal-foot' });
-    for (const a of actions) foot.append(el('button', { class: 'btn ' + (a.kind ?? 'ghost'), onclick: async (ev) => { const btn = ev.currentTarget; if (btn) btn.disabled = true; let r; try { r = await a.onClick?.(); } catch (err) { console.error(err); r = false; } if (btn) btn.disabled = false; if (r !== false) back.remove(); } }, a.label));
+    for (const a of actions) foot.append(el('button', { class: 'btn ' + (a.kind ?? 'ghost'), onclick: (ev) => runModalAction(a.onClick, () => back.remove(), ev.currentTarget) }, a.label));
     box.append(foot);
   }
   back.append(box);
