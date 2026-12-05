@@ -5,6 +5,7 @@
 import { EVENT_TYPES } from './events.js';
 import { ratePlayer } from './analyst.js';
 import { BANDS } from './core/metrics.js';
+import { buildXLSX, buildPPTX } from './core/ooxml.js';
 
 const fmt = (v, d = 1) => (v == null || Number.isNaN(v) ? '—' : (Math.round(v * 10 ** d) / 10 ** d).toLocaleString('en-US'));
 const pct = v => (v == null ? '—' : fmt(v, 1) + '%');
@@ -160,3 +161,153 @@ const csvCell = v => {
   const s = String(v ?? '');
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 };
+
+/* ---------------- Excel / PowerPoint pack ----------------
+   Same report object, two more formats. Both are real OOXML packages built in the browser
+   with no libraries, so the coach can open them in Excel / PowerPoint (or LibreOffice). */
+
+
+export function workbookSheets(r) {
+  const { match, team, rows, events, summary, physical, shape, occupancy, pressing, calib, provenance, phases } = r;
+  const info = [
+    ['البند', 'القيمة'],
+    ['المباراة', `${match?.home ?? '—'} × ${match?.away ?? '—'}`],
+    ['الفريق', team?.name ?? '—'],
+    ['التاريخ', match?.date ? new Date(match.date).toISOString().slice(0, 10) : '—'],
+    ['بُني التقرير', new Date(r.generatedAt).toISOString()],
+    ['مصدر الأحداث', provenance.eventsSource],
+    ['مصدر الأرقام البدنية', provenance.physicalSource],
+    ['خطأ المعايرة (م)', calib?.rms != null ? fmt(calib.rms, 2) : '—'],
+    ['أحداث مؤكدة', r.events.length],
+    ['أحداث مرشحة غير محتسبة', r.candidates.length],
+  ];
+  if (summary) {
+    info.push(['دقة التمرير (%)', summary.passAccuracy ?? '—']);
+    info.push(['إجمالي الأحداث', summary.total ?? 0]);
+  }
+  if (occupancy) info.push(['تغطية المساحات (%)', occupancy.coveragePct ?? '—']);
+  if (shape?.ok) info.push(['التشكيل التقديري', shape.shape ?? '—']);
+  if (pressing?.ok) info.push(['الضغط', pressing.label ?? '—']);
+
+  const teamStats = physical?.team ? Object.entries(physical.team) : [];
+  const physicalRows = [['المؤشر', 'القيمة']];
+  for (const [tid, t] of teamStats) {
+    physicalRows.push([`فريق ${tid} — مسافة`, t.distance ?? 0]);
+    physicalRows.push([`فريق ${tid} — انطلاقات`, t.sprints ?? 0]);
+    physicalRows.push([`فريق ${tid} — أقصى سرعة (كم/س)`, t.maxSpeed ?? 0]);
+    physicalRows.push([`فريق ${tid} — هامش الخطأ (%)`, t.margin ?? 0]);
+  }
+  if (!teamStats.length) physicalRows.push(['لا توجد بيانات بدنية', '—']);
+
+  const playerRows = [['اللاعب', 'المركز', 'التقييم', 'أحداث', 'مسافة (كم)', 'أقصى سرعة (كم/س)', 'انطلاقات', 'هامش الخطأ (%)', 'أسباب التقييم']];
+  for (const { player, events: n, rating, physical: ph } of rows) {
+    playerRows.push([
+      player.name, player.position ?? '', rating.ok ? fmt(rating.rating, 1) : '',
+      n, ph ? fmt(ph.distance / 1000, 2) : '', ph ? fmt(ph.maxSpeed, 1) : '',
+      ph ? ph.sprints : '', ph ? ph.marginPct : '',
+      rating.ok ? rating.reasons.slice(0, 2).join(' · ') : (rating.note ?? 'بيانات غير كافية'),
+    ]);
+  }
+
+  const eventRows = [['الثانية', 'الدقيقة', 'النوع', 'اللاعب', 'الفريق', 'س', 'ص', 'المصدر']];
+  for (const e of events.slice(0, 500)) {
+    eventRows.push([
+      fmt(e.t, 1), timeFmt(e.t), EVENT_TYPES[e.type]?.name ?? e.type,
+      r.players.find(p => p.id === e.playerId)?.name ?? '', e.team ?? '',
+      e.x != null ? fmt(e.x) : '', e.y != null ? fmt(e.y) : '', e.source === 'derived' ? 'مستخرج' : 'يدوي',
+    ]);
+  }
+
+  const phaseRows = [['الثانية', 'الفريق', 'المدة (ث)', 'الثلث الغالب', 'دفاعي %', 'أوسط %', 'هجومي %']];
+  for (const p of phases?.phases ?? []) {
+    phaseRows.push([fmt(p.start, 1), p.team ?? '', p.seconds, p.third ?? '',
+      p.thirdPct?.defensive ?? '', p.thirdPct?.middle ?? '', p.thirdPct?.final ?? '']);
+  }
+
+  const sheets = [
+    { name: 'بيانات', rows: info },
+    { name: 'اللاعبون', rows: playerRows },
+    { name: 'الأحداث', rows: eventRows },
+    { name: 'البدني', rows: physicalRows },
+  ];
+  if (phases) sheets.push({ name: 'المراحل', rows: phaseRows });
+  return sheets;
+}
+
+export function deckSlides(r) {
+  const { match, team, rows, events, summary, physical, shape, occupancy, calib, phases } = r;
+  const slides = [];
+  slides.push({
+    title: `تقرير ${match?.home ?? ''} × ${match?.away ?? ''}`,
+    bullets: [
+      team?.name ? `الفريق: ${team.name}` : null,
+      match?.date ? `التاريخ: ${new Date(match.date).toLocaleDateString('ar-EG')}` : null,
+      `أحداث مؤكدة: ${events.length}`,
+      calib?.rms != null ? `خطأ المعايرة: ${fmt(calib.rms, 2)} م` : 'لا توجد معايرة مسجلة',
+    ].filter(Boolean),
+  });
+  if (summary) {
+    slides.push({
+      title: 'ملخص الأداء',
+      bullets: [
+        `دقة التمرير: ${pct(summary.passAccuracy)}`,
+        `إجمالي الأحداث: ${summary.total ?? 0}`,
+        r.candidates.length ? `${r.candidates.length} حدث مرشح لم يُحتسب` : null,
+      ].filter(Boolean),
+    });
+  }
+  if (physical?.team) {
+    const [tid, t] = Object.entries(physical.team)[0];
+    slides.push({
+      title: 'الأداء البدني',
+      bullets: [
+        `متوسط المسافة: ${fmt(t.distance / 1000, 2)} كم`,
+        `أقصى سرعة: ${fmt(t.maxSpeed, 1)} كم/س`,
+        `انطلاقات: ${fmt(t.sprints, 0)}`,
+        `هامش الخطأ: ${t.margin}% — تقديري من كاميرا واحدة`,
+      ],
+    });
+  }
+  if (phases?.share) {
+    slides.push({
+      title: 'الحيازة والتحولات',
+      bullets: [
+        `الحيازة: فريقنا ${phases.share.A}% · الخصم ${phases.share.B}%`,
+        `التحولات: ${phases.transitionCount} (فريقنا ${phases.wonByUs} · الخصم ${phases.wonByThem})`,
+        `تغطية قراءة الكرة: ${phases.coverage}%`,
+        phases.secondBallCount ? `كرات ثانية: ${phases.secondBallCount}` : 'لا كرات ثانية مرصودة',
+      ],
+    });
+  }
+  const shapeOk = shape?.ok && Number.isFinite(shape.width) && Number.isFinite(shape.depth);
+  if (shapeOk || occupancy?.coveragePct != null) {
+    slides.push({
+      title: 'الشكل والمساحات',
+      bullets: [
+        shapeOk ? `عرض الكتلة ${fmt(shape.width)} م · العمق ${fmt(shape.depth)} م` : null,
+        shapeOk && Number.isFinite(shape.blockHeight) ? `ارتفاع الكتلة ${shape.blockHeight}% من الملعب` : null,
+        occupancy?.coveragePct != null ? `تغطية المساحات ${occupancy.coveragePct}%` : null,
+      ].filter(Boolean),
+    });
+  }
+  const top = rows.filter(x => x.rating.ok).slice(0, 5);
+  if (top.length) {
+    slides.push({
+      title: 'أفضل اللاعبين بالأرقام',
+      bullets: top.map(x => `${x.player.name}: ${fmt(x.rating.rating, 1)}/10 (${x.rating.completeness}% من المؤشرات متوفرة)`),
+    });
+  }
+  slides.push({
+    title: 'ما لا يقوله هذا التقرير',
+    bullets: [
+      calib ? null : 'لا توجد معايرة ملعب: الأرقام المكانية غير صالحة.',
+      physical ? 'الأرقام البدنية من كاميرا واحدة وبعد معايرة، وهامش الخطأ مذكور مع كل رقم.' : 'لا توجد بيانات تتبع بدني في هذا التقرير.',
+      r.candidates.length ? `${r.candidates.length} حدثًا مرشحًا من التتبع لم تُحتسب في أي رقم أعلاه.` : 'كل الأحداث المستخدمة مؤكدة يدويًا من المحلل.',
+      'الأحداث المستخرجة من التتبع تحتاج مراجعة بشرية قبل اعتمادها.',
+    ].filter(Boolean),
+  });
+  return slides;
+}
+
+export const buildWorkbook = r => buildXLSX({ sheets: workbookSheets(r) });
+export const buildDeck = r => buildPPTX({ slides: deckSlides(r) });
