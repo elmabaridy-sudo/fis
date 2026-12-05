@@ -115,7 +115,7 @@ export const video = {
   mount(root) {
     videoEl = $('#vid', root);
     canvasEl = $('#calibCanvas', root);
-    if (state.video) {
+    if (state.video && state.video.blob instanceof Blob) {
       const url = URL.createObjectURL(state.video.blob);
       videoEl.src = url;
       videoEl.addEventListener('loadedmetadata', async () => {
