@@ -7,11 +7,14 @@ import * as core from './views.js';
 import * as vid from './views-video.js';
 import * as an from './views-analysis.js';
 import { coach } from './views-coach.js';
+import { detect } from './views-detect.js';
+import { access } from './views-access.js';
 
 const ROUTES = {
   home: core.home,
   coach,
   matches: core.matches,
+  detect,
   video: vid.video,
   events: vid.events,
   physical: an.physical,
@@ -24,10 +27,11 @@ const ROUTES = {
   teams: core.teams,
   players: core.players,
   integrations: core.integrations,
+  access,
   settings: core.settings,
 };
 
-const ORDER = ['home', 'coach', 'matches', 'video', 'events', 'physical', 'heat', 'tactical', 'setpiece', 'compare', 'reports', 'analyst', 'teams', 'players', 'integrations', 'settings'];
+const ORDER = ['home', 'coach', 'matches', 'detect', 'video', 'events', 'physical', 'heat', 'tactical', 'setpiece', 'compare', 'reports', 'analyst', 'teams', 'players', 'integrations', 'access', 'settings'];
 
 let currentView = null;
 
