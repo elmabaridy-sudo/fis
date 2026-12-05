@@ -1,11 +1,12 @@
 // FIS service worker: caches the whole app shell so it runs with no network.
-const VERSION = 'fis-v1.1.0';
+const VERSION = 'fis-v1.2.0';
 const ASSETS = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
   'js/app.js', 'js/db.js', 'js/state.js', 'js/ui.js', 'js/views.js', 'js/views-video.js',
-  'js/views-analysis.js', 'js/tracker.js', 'js/events.js', 'js/analyst.js', 'js/report.js',
+  'js/views-analysis.js', 'js/views-coach.js', 'js/tracker.js', 'js/events.js', 'js/analyst.js', 'js/report.js',
   'js/integrations.js',
   'js/core/math.js', 'js/core/pitch.js', 'js/core/metrics.js', 'js/core/heatmap.js', 'js/core/tactical.js',
+  'js/core/phases.js', 'js/core/ooxml.js',
 ];
 
 self.addEventListener('install', e => {
