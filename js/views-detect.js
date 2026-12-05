@@ -1,0 +1,232 @@
+// الكشف الذكي: كشف اللاعبين والكرة من البكسل بموديل YOLOv8n داخل المتصفح.
+//
+// كل رقم على هذه الشاشة مقاس على الجهاز اللي شغّلها. لو الكشف أبطأ من الزمن
+// الحقيقي، الشاشة تقول كده صريح بدل ما تدّعي إنها سريعة.
+import * as db from './db.js';
+import { state } from './state.js';
+import { $, toast, empty, fmt, timeFmt, bytes, kpi, download } from './ui.js';
+import { drawBoxes, COCO, MODEL_URL } from './core/yolo.js';
+import { runDetection, seekExact, MAX_CLIP_SECONDS, MAX_FRAMES } from './detect.js';
+
+let last = null;          // آخر نتيجة كشف في الذاكرة (للعرض والتصدير)
+let stopFlag = false;
+let videoEl = null;
+let rootEl = null;
+
+export const detect = {
+  title: 'الكشف الذكي',
+  async render() {
+    if (!state.match) return empty('اختر مباراة أولًا، وبعدها ارفع فيديو المباراة من شاشة تحليل الفيديو.',
+      '<button class="btn" data-go="matches">المباريات</button>');
+    if (!state.video) return empty('محتاج فيديو المباراة الأول. ارفعه من شاشة «تحليل الفيديو» ثم ارجع هنا.',
+      '<button class="btn" data-go="video">تحليل الفيديو</button>');
+
+    const saved = (await db.byIndex('detections', 'matchId', state.matchId))[0] ?? null;
+    last = saved;
+
+    return `
+      <div class="between"><h2>الكشف الذكي — اللاعبون والكرة من البكسل</h2>
+        <span class="badge">${state.match.home} × ${state.match.away}</span></div>
+
+      <div class="card" style="margin-top:10px">
+        <p class="small">موديل <b>YOLOv8n</b> حقيقي (COCO) يشتغل جوه المتصفح على جهازك عن طريق onnxruntime-web
+        (WebAssembly). <b>أول تشغيل للكشف محتاج إنترنت مرة واحدة</b> عشان ينزّل الموديل (~12 ميجا) ومحرّك التشغيل (~11 ميجا)،
+        وبعدها بيتخزنوا على الجهاز والكشف يشتغل بدون إنترنت. مفيش رفع للفيديو ولا سيرفر: الصورة بتتحلل على جهازك.</p>
+        <div class="row" style="margin-top:8px">
+          <label class="field">الجودة
+            <select id="dmSize">
+              <option value="320" selected>سريع — 320</option>
+              <option value="640">دقيق — 640</option>
+            </select></label>
+          <label class="field">إطارات/ثانية
+            <select id="dmFps"><option value="1">1</option><option value="2" selected>2</option><option value="5">5</option></select></label>
+          <label class="field">من (ث)<input id="dmFrom" type="number" min="0" value="0" step="1"></label>
+          <label class="field">إلى (ث)<input id="dmTo" type="number" min="0" step="1"></label>
+        </div>
+        <p class="muted small" style="margin-top:6px">الحد الأقصى ${MAX_CLIP_SECONDS} ثانية في المرة الواحدة (حتى ${MAX_FRAMES} إطار).
+        للحصول على دقة أعلى على الكرة استخدم 640 و5 إطارات/ثانية، بس هيكون أبطأ.</p>
+        <div class="row" style="margin-top:8px">
+          <button class="btn" id="dmRun">ابدأ الكشف</button>
+          <button class="btn small danger" id="dmStop" hidden>إيقاف</button>
+          <div class="progress" style="flex:1;min-width:120px"><span id="dmBar" style="width:0%"></span></div>
+          <span class="muted small" id="dmProgTxt"></span>
+        </div>
+        <p class="muted small" id="dmLive"></p>
+      </div>
+
+      <div class="video-wrap" style="margin-top:10px">
+        <video id="dmVid" controls playsinline preload="metadata"></video>
+        <canvas id="dmOverlay" class="overlay"></canvas>
+      </div>
+      <div class="row" id="dmScrubRow" style="margin-top:8px;display:none">
+        <span class="muted small">إطار</span>
+        <input type="range" id="dmScrub" min="0" max="0" value="0" style="flex:1">
+        <span class="badge mono" id="dmScrubTxt">—</span>
+      </div>
+
+      <div id="dmResult"></div>
+
+      <div class="card" style="margin-top:12px">
+        <h3>اللي الشاشة دي مش بتعمله</h3>
+        <ul class="small muted" style="margin:6px 18px 0;line-height:1.8">
+          <li>مفيش تتبّع هوية هنا: الكشف يعرف «فيه لاعب في المكان ده» في كل إطار، لكن ربط نفس اللاعب بين الإطارات بيحصل في شاشة «تحليل الفيديو».</li>
+          <li>مفيش تحويل لإحداثيات الملعب في الشاشة دي — يحتاج معايرة الملعب الأول (شاشة تحليل الفيديو).</li>
+          <li>موديل COCO بيتعرّف على «الشخص» ككائن عام، مش لاعب كرة متخصص؛ اللاعبين المتلاصقين أو البعيدين جدًا ممكن يفوتوه.</li>
+          <li>كلاس «الكرة» في COCO ضعيف على لقطات المباريات (الكرة صغيرة وسريعة). الأرقام تحت بتقول نسبة الإطارات اللي فيها كرة فعلًا.</li>
+        </ul>
+      </div>`;
+  },
+
+  mount(root) {
+    rootEl = root;
+    videoEl = $('#dmVid', root);
+    const url = URL.createObjectURL(state.video.blob);
+    videoEl.src = url;
+    videoEl.addEventListener('loadedmetadata', () => {
+      const d = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+      const to = $('#dmTo', root);
+      if (to && !to.value && d) to.value = Math.floor(Math.min(MAX_CLIP_SECONDS, d));
+      const ov = $('#dmOverlay', root);
+      if (ov) { ov.width = videoEl.videoWidth; ov.height = videoEl.videoHeight; }
+      if (last) renderResult(root, last);
+    });
+    videoEl.addEventListener('error', () => toast('تعذر تشغيل الفيديو في هذا المتصفح — جرّب MP4 (H.264) أو WebM', 'err', 7000));
+
+    $('#dmRun', root)?.addEventListener('click', async () => {
+      const size = Number($('#dmSize', root).value);
+      const fps = Number($('#dmFps', root).value);
+      const from = Number($('#dmFrom', root).value) || 0;
+      const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+      const to = Number($('#dmTo', root).value) || dur;
+      if (!(to > from)) { toast('حدد نهاية المقطع بالثواني (الفيديو من غير مدة معروفة)', 'warn'); return; }
+      const btn = $('#dmRun', root), stop = $('#dmStop', root);
+      btn.disabled = true; stop.hidden = false;
+      stopFlag = false;
+      $('#dmLive', root).textContent = 'تحميل الموديل…';
+      $('#dmResult', root).innerHTML = '';
+      try {
+        const res = await runDetection({
+          video: videoEl, from, to, fps, size,
+          shouldStop: () => stopFlag,
+          onProgress: p => {
+            if (p.phase === 'model') {
+              $('#dmLive', root).textContent = `تنزيل الموديل… ${Math.round(p.pct * 100)}%${p.total ? ` (${bytes(p.got)} / ${bytes(p.total)})` : ''}`;
+              $('#dmBar', root).style.width = `${Math.round(p.pct * 100)}%`;
+            } else {
+              $('#dmBar', root).style.width = `${Math.round(p.pct * 100)}%`;
+              $('#dmProgTxt', root).textContent = `${p.done} / ${p.total} إطار`;
+              $('#dmLive', root).textContent = `زمن الإطار: ${fmt(p.ms, 0)} م.ث · تقديري المتبقي: ${timeFmt(Math.max(0, ((p.total - p.done) * p.ms) / 1000))}`;
+            }
+          },
+          onFrame: ({ frame }) => paintFrame(root, frame),
+        });
+        last = {
+          id: 'det-' + state.matchId, matchId: state.matchId,
+          createdAt: new Date().toISOString(),
+          videoName: state.video.name,
+          ...res,
+        };
+        await db.put('detections', last);
+        await db.audit('محلل', 'كشف تلقائي', `${res.stats.frames} إطار · ${size}px · ${res.stats.avgMs} م.ث/إطار`);
+        $('#dmProgTxt', root).textContent = `${res.stats.frames} إطار`;
+        $('#dmLive', root).textContent = `خلص: ${res.stats.frames} إطار في ${fmt(res.stats.elapsedMs / 1000, 1)} ثانية.`;
+        renderResult(root, last);
+        toast('تم حفظ نتيجة الكشف', 'ok');
+      } catch (err) {
+        console.error(err);
+        $('#dmLive', root).textContent = '';
+        toast(err.message || String(err), 'err', 7000);
+      } finally {
+        btn.disabled = false; stop.hidden = true;
+      }
+    });
+
+    $('#dmStop', root)?.addEventListener('click', () => { stopFlag = true; });
+  },
+
+  unmount() { stopFlag = true; },
+};
+
+function paintFrame(root, frame) {
+  const ov = $('#dmOverlay', root);
+  if (!ov || !videoEl) return;
+  if (ov.width !== videoEl.videoWidth) { ov.width = videoEl.videoWidth; ov.height = videoEl.videoHeight; }
+  const boxes = (frame.boxes ?? []).map(b => ({ cls: b.c === 1 ? COCO.BALL : COCO.PERSON, score: b.s, x: b.x, y: b.y, w: b.w, h: b.h }));
+  drawBoxes(ov, boxes);
+}
+
+function renderResult(root, d) {
+  const host = $('#dmResult', root);
+  if (!host || !d) return;
+  const s = d.stats;
+  const slow = !s.realtime;
+  const ballPct = s.frames ? Math.round((s.ballFrames / s.frames) * 100) : 0;
+
+  host.innerHTML = `
+    <div class="card" style="margin-top:10px">
+      <div class="between"><h3>نتيجة الكشف</h3>
+        <span class="badge ${slow ? 'warn' : 'ok'}">${slow ? 'أبطأ من الزمن الحقيقي' : 'أسرع من الزمن الحقيقي'}</span></div>
+      <div class="kpis" style="margin-top:8px">
+        ${kpi('إطارات محللة', fmt(s.frames, 0), `${timeFmt(d.params.from)} → ${timeFmt(d.params.to)} · ${d.params.fps} إطار/ث`)}
+        ${kpi('متوسط اللاعبين/إطار', fmt(s.avgPersons, 1), `أقصى ${s.maxPersons}`)}
+        ${kpi('إطارات فيها كرة', `${ballPct}%`, `${s.ballFrames} من ${s.frames}`)}
+        ${kpi('زمن الإطار', `${fmt(s.avgMs, 0)} م.ث`, `وسيط ${fmt(s.medianMs, 0)} · p95 ${fmt(s.p95Ms, 0)}`)}
+        ${kpi('سرعة المعالجة', `${fmt(s.inferFps, 1)} إطار/ث`, `مطلوب ${d.params.fps}`)}
+        ${kpi('دقة الإدخال', `${s.size}px`, `WASM · ${s.threads} خيط · ${s.modelSource === 'local' ? 'موديل محلي' : 'موديل من الإنترنت (متخزن)'}`)}
+      </div>
+      ${slow ? `<p class="warnbox" style="margin-top:10px">المعالجة على الجهاز ده أبطأ من الزمن الحقيقي:
+        ${fmt(s.inferFps, 1)} إطار/ثانية بدل ${d.params.fps} مطلوبة. يعني دقيقة فيديو بمعدل 5 إطارات/ثانية
+        هتاخد حوالي ${fmt((60 * 5) / Math.max(0.1, s.inferFps), 0)} ثانية معالجة. للحصول على سرعة أعلى استخدم جودة 320
+        و1–2 إطار/ثانية.</p>` : `<p class="okbox" style="margin-top:10px">المعالجة أسرع من المعدل المطلوب على الجهاز ده.</p>`}
+      ${d.params.clipLimited ? `<p class="muted small" style="margin-top:6px">تم قص المقطع عند ${MAX_CLIP_SECONDS} ثانية (الحد الأقصى للمرة الواحدة).</p>` : ''}
+      ${s.ballFrames === 0 ? `<p class="muted small" style="margin-top:6px">الموديل ملقاش الكرة في أي إطار من المقطع ده.
+        كلاس «الكرة» في COCO ضعيف على لقطات المباريات (الكرة صغيرة وسريعة). الطريقة الشغالة حاليًا: علّم الكرة يدويًا
+        من شاشة «تحليل الفيديو» بخيار «الهوية التالية كرة».</p>` : ''}
+      ${s.zeroFrames ? `<p class="muted small" style="margin-top:6px">${s.zeroFrames} إطار من غير أي لاعب مكتشف (لقطة بعيدة، أو إضاءة ضعيفة، أو إطار غامق).</p>` : ''}
+      <div class="row" style="margin-top:10px">
+        <button class="btn small" id="dmToTrack">استخدام الكشف في التتبع</button>
+        <button class="btn small ghost" id="dmExport">تصدير JSON</button>
+        <button class="btn small ghost" id="dmSavePng">حفظ صورة الإطار</button>
+        <span class="spacer"></span>
+        <span class="muted small">${new Date(d.createdAt).toLocaleString('ar-EG')}</span>
+      </div>
+      <p class="muted small" style="margin-top:6px">تحميل الموديل: ${fmt(s.loadMs / 1000, 1)} ثانية · إجمالي: ${fmt(s.elapsedMs / 1000, 1)} ثانية · الملف: ${d.videoName ?? '—'}</p>
+    </div>`;
+
+  const scrub = $('#dmScrub', root), row = $('#dmScrubRow', root);
+  if (scrub && row) {
+    row.style.display = '';
+    scrub.max = String(Math.max(0, d.frames.length - 1));
+    scrub.value = '0';
+    const show = async i => {
+      const f = d.frames[i];
+      if (!f) return;
+      $('#dmScrubTxt', root).textContent = `${timeFmt(f.t)} · ${f.boxes.filter(b => b.c === 0).length} لاعب`;
+      await seekExact(videoEl, f.t);
+      paintFrame(root, f);
+    };
+    scrub.oninput = () => show(Number(scrub.value));
+    show(0);
+  }
+
+  $('#dmToTrack', root)?.addEventListener('click', () => {
+    location.hash = '#/video';
+    toast('من شاشة تحليل الفيديو اضغط «هويات من الكشف» جوه خطوة التتبع', 'info', 6000);
+  });
+  $('#dmExport', root)?.addEventListener('click', () => {
+    const name = `fis-detection-${(state.match?.home ?? 'match')}-${Date.now()}.json`;
+    download(name, JSON.stringify({
+      app: 'FIS', model: 'yolov8n (COCO)', modelUrl: MODEL_URL, match: state.matchId,
+      video: d.video, params: d.params, stats: d.stats, frames: d.frames,
+    }, null, 1), 'application/json');
+  });
+  $('#dmSavePng', root)?.addEventListener('click', () => {
+    const ov = $('#dmOverlay', root);
+    const c = document.createElement('canvas');
+    c.width = ov.width; c.height = ov.height;
+    const cx = c.getContext('2d');
+    cx.drawImage(videoEl, 0, 0, c.width, c.height);
+    cx.drawImage(ov, 0, 0);
+    c.toBlob(b => download(`fis-frame-${Date.now()}.png`, b, 'image/png'), 'image/png');
+  });
+}
