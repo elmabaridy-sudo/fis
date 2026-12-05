@@ -1,0 +1,210 @@
+// Physical performance engine. Everything here is computed from tracked pitch
+// coordinates: no synthetic values, and every metric carries a confidence
+// estimate derived from calibration error, sampling rate and tracking coverage.
+
+import { percentile, median, mean, clamp } from './math.js';
+
+export const BANDS = [
+  { id: 'walk', name: 'مشي', min: 0, max: 2.0 },
+  { id: 'jog', name: 'هرولة', min: 2.0, max: 4.0 },
+  { id: 'run', name: 'جري', min: 4.0, max: 5.5 },
+  { id: 'hsr', name: 'جري عالي السرعة', min: 5.5, max: 7.0 },
+  { id: 'sprint', name: 'انطلاق', min: 7.0, max: 99 },
+];
+export const SPRINT_START = 7.0, SPRINT_STOP = 6.5;   // m/s hysteresis
+export const MAX_PLAUSIBLE_SPEED = 12.0;              // m/s - above this it is a tracking glitch
+export const MAX_BRIDGE_GAP = 1.0;                    // s - longer gaps are not bridged
+
+const r2 = v => Math.round(v * 100) / 100;
+
+// track shape: { fps, players:[{id, team, label}], frames:[{t, pos:{id:[x,y,conf]}}] }
+export function computePhysical(track, opts = {}) {
+  const dims = opts.dims ?? { length: 105, width: 68 };
+  const calibRms = opts.calibRms ?? null;        // metres RMS from homography
+  const halfBreak = opts.halfBreak ?? null;      // seconds (analysis clock)
+  const players = track.players ?? [];
+  const frames = track.frames ?? [];
+  const out = { perPlayer: {}, team: {}, coverage: 0, fps: track.fps ?? 0, samples: frames.length };
+
+  if (!frames.length) return out;
+
+  const t0 = frames[0].t, t1 = frames[frames.length - 1].t;
+  const span = Math.max(1e-6, t1 - t0);
+
+  for (const pl of players) {
+    const series = [];   // {t, x, y, conf}
+    for (const f of frames) {
+      const p = f.pos?.[pl.id];
+      if (p && p[2] > 0) series.push({ t: f.t, x: p[0], y: p[1], conf: p[2] });
+    }
+    const res = analyseSeries(series, { calibRms, span, dims, halfBreak, track });
+    out.perPlayer[pl.id] = { ...res, id: pl.id, label: pl.label ?? pl.id, team: pl.team ?? null };
+  }
+
+  // team aggregates
+  const byTeam = {};
+  for (const pl of players) {
+    const p = out.perPlayer[pl.id];
+    if (!p) continue;
+    const key = pl.team ?? 'unknown';
+    (byTeam[key] ??= []).push(p);
+  }
+  for (const [team, list] of Object.entries(byTeam)) {
+    const valid = list.filter(p => p.distance > 0);
+    out.team[team] = {
+      players: list.length,
+      distance: r2(mean(valid.map(p => p.distance)) || 0),
+      hsrDistance: r2(mean(valid.map(p => p.hsrDistance)) || 0),
+      sprints: r2(mean(valid.map(p => p.sprints)) || 0),
+      maxSpeed: r2(percentile(valid.map(p => p.maxSpeed).filter(v => v > 0), 90) || 0),
+      margin: valid.length ? Math.round(mean(valid.map(p => p.marginPct))) : 0,
+    };
+  }
+  out.coverage = r2(frames.length ? mean(players.map(pl => {
+    const n = frames.filter(f => f.pos?.[pl.id] && f.pos[pl.id][2] > 0).length;
+    return n / frames.length;
+  })) : 0);
+  return out;
+}
+
+function analyseSeries(series, { calibRms, span, dims, halfBreak, track }) {
+  const res = {
+    samples: series.length, coverage: 0,
+    distance: 0, distanceByBand: { walk: 0, jog: 0, run: 0, hsr: 0, sprint: 0 },
+    hsrDistance: 0, sprintDistance: 0, maxSpeed: 0, avgSpeed: 0,
+    sprints: 0, accels: 0, decels: 0, glitches: 0, gaps: 0,
+    halves: null, zones: null, marginPct: 0, confidence: 'low',
+    minutes: 0, workRate: 0, topSpeeds: [], speeds: [],
+  };
+  const total = track.frames?.length ?? 0;
+  res.coverage = total ? series.length / total : 0;
+  if (series.length < 3) { res.marginPct = 100; return res; }
+
+  const speeds = [], dists = [], dts = [];
+  let sprintActive = false, sprintT = 0, sprintCount = 0;
+  let accelActive = false, accelT = 0, accelCount = 0, decelActive = false, decelT = 0, decelCount = 0;
+  const halves = { first: { distance: 0, hsr: 0, maxSpeed: 0 }, second: { distance: 0, hsr: 0, maxSpeed: 0 } };
+
+  for (let i = 1; i < series.length; i++) {
+    const a = series[i - 1], b = series[i];
+    const dt = b.t - a.t;
+    if (dt <= 0) continue;
+    if (dt > MAX_BRIDGE_GAP) { res.gaps++; continue; }
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    const v = d / dt;
+    if (v > MAX_PLAUSIBLE_SPEED) { res.glitches++; continue; }   // reject tracking jump
+    dists.push(d); dts.push(dt); speeds.push(v);
+    res.distance += d;
+    const band = BANDS.find(bd => v >= bd.min && v < bd.max) ?? BANDS[0];
+    res.distanceByBand[band.id] += d;
+    if (band.id === 'hsr') res.hsrDistance += d;
+    if (band.id === 'sprint') { res.sprintDistance += d; res.hsrDistance += d; }
+    const half = halfBreak != null && b.t >= halfBreak ? 'second' : 'first';
+    halves[half].distance += d;
+    if (band.id === 'hsr' || band.id === 'sprint') halves[half].hsr += d;
+    if (v > halves[half].maxSpeed) halves[half].maxSpeed = v;
+
+    // sprint counting with hysteresis (>=0.5s above start threshold)
+    if (!sprintActive && v >= SPRINT_START) { sprintActive = true; sprintT = dt; }
+    else if (sprintActive) {
+      if (v >= SPRINT_STOP) sprintT += dt;
+      else { if (sprintT >= 0.5) sprintCount++; sprintActive = false; sprintT = 0; }
+    }
+    // acceleration / deceleration
+    if (i > 1) {
+      const dtp = series[i - 1].t - series[i - 2].t;
+      if (dtp > 0 && dtp <= MAX_BRIDGE_GAP) {
+        const vprev = Math.hypot(a.x - series[i - 2].x, a.y - series[i - 2].y) / dtp;
+        const acc = (v - vprev) / ((dtp + dt) / 2);
+        if (acc > 2.5) { accelActive = true; accelT += dt; }
+        else if (accelActive) { if (accelT >= 0.3) accelCount++; accelActive = false; accelT = 0; }
+        if (acc < -2.5) { decelActive = true; decelT += dt; }
+        else if (decelActive) { if (decelT >= 0.3) decelCount++; decelActive = false; decelT = 0; }
+      }
+    }
+  }
+  if (sprintActive && sprintT >= 0.5) sprintCount++;
+  if (accelActive && accelT >= 0.3) accelCount++;
+  if (decelActive && decelT >= 0.3) decelCount++;
+
+  res.sprints = sprintCount;
+  res.accels = accelCount;
+  res.decels = decelCount;
+  // robust top speed: 99th percentile of a 3-sample median-smoothed speed series
+  const sm = [];
+  for (let i = 0; i < speeds.length; i++) {
+    const w = speeds.slice(Math.max(0, i - 1), Math.min(speeds.length, i + 2));
+    sm.push(median(w));
+  }
+  res.speeds = sm;
+  res.maxSpeed = sm.length ? percentile(sm, 99) : 0;
+  res.topSpeeds = [...sm].sort((a, b) => b - a).slice(0, 5).map(r2);
+  const activeTime = dts.reduce((s, v) => s + v, 0);
+  res.minutes = activeTime / 60;
+  res.avgSpeed = activeTime > 0 ? res.distance / activeTime : 0;
+  res.workRate = activeTime > 0 ? (res.distance / activeTime) * 60 : 0;
+
+  res.halves = {
+    first: { distance: r2(halves.first.distance), hsr: r2(halves.first.hsr), maxSpeed: r2(halves.first.maxSpeed * 3.6) },
+    second: { distance: r2(halves.second.distance), hsr: r2(halves.second.hsr), maxSpeed: r2(halves.second.maxSpeed * 3.6) },
+  };
+
+  // confidence: propagate calibration error + sampling + coverage
+  const calibTerm = calibRms == null ? 0.15 : clamp(calibRms / 8, 0.02, 0.30);
+  const fps = track.fps || (series.length / Math.max(1e-6, span));
+  const sampleTerm = clamp(0.6 / Math.max(1, fps), 0.02, 0.25);
+  const coverTerm = clamp((1 - res.coverage) * 0.30, 0, 0.30);
+  const jumpTerm = clamp(res.glitches / Math.max(10, series.length) * 0.5, 0, 0.15);
+  const margin = clamp(calibTerm + sampleTerm + coverTerm + jumpTerm, 0, 1);
+  res.marginPct = Math.round(margin * 100);
+  res.confidence = margin <= 0.13 ? 'high' : margin <= 0.25 ? 'medium' : 'low';
+
+  for (const k of ['distance', 'hsrDistance', 'sprintDistance', 'distanceByBand']) {
+    if (k === 'distanceByBand') for (const b in res.distanceByBand) res.distanceByBand[b] = r2(res.distanceByBand[b]);
+    else res[k] = r2(res[k]);
+  }
+  res.maxSpeed = r2(res.maxSpeed * 3.6);   // km/h
+  res.avgSpeed = r2(res.avgSpeed * 3.6);
+  res.workRate = r2(res.workRate);
+  return res;
+}
+
+// Convert a raw per-frame position list into the compact track used above.
+export function buildTrack({ frames, players, fps }) {
+  return { fps, players, frames };
+}
+
+// Possession estimate: nearest tracked player to the ball within a radius.
+export function possessionTimeline(track, opts = {}) {
+  const radius = opts.radius ?? 3.0;
+  const minConf = opts.minConf ?? 0.25;
+  const out = [];
+  for (const f of track.frames ?? []) {
+    if (!f.ball || f.ball[2] < minConf) { out.push({ t: f.t, id: null, dist: null }); continue; }
+    let best = null, bd = Infinity;
+    for (const [id, p] of Object.entries(f.pos ?? {})) {
+      if (!p || p[2] < minConf) continue;
+      const d = Math.hypot(p[0] - f.ball[0], p[1] - f.ball[1]);
+      if (d < bd) { bd = d; best = id; }
+    }
+    out.push({ t: f.t, id: bd <= radius ? best : null, dist: bd === Infinity ? null : Math.round(bd * 100) / 100 });
+  }
+  return out;
+}
+
+// Possession share per team over the analysed period.
+export function possessionShare(track, timeline) {
+  const teamOf = Object.fromEntries((track.players ?? []).map(p => [p.id, p.team]));
+  const acc = {};
+  let total = 0;
+  for (const row of timeline) {
+    if (!row.id) continue;
+    const team = teamOf[row.id] ?? 'unknown';
+    acc[team] = (acc[team] ?? 0) + 1;
+    total++;
+  }
+  if (!total) return {};
+  const out = {};
+  for (const [team, n] of Object.entries(acc)) out[team] = Math.round((n / total) * 1000) / 10;
+  return out;
+}
