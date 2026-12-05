@@ -35,6 +35,7 @@ export const video = {
 
       <div class="video-wrap" style="margin-top:10px">
         <video id="vid" controls playsinline preload="metadata"></video>
+        <p id="vidErr" class="small" style="color:var(--red);margin-top:6px"></p>
         <canvas id="overlay" class="overlay"></canvas>
       </div>
       <div class="row" style="margin-top:8px">
@@ -67,6 +68,11 @@ export const video = {
       <div id="panel-track" class="card" style="margin-top:10px;display:none">
         <h3>تتبع اللاعبين</h3>
         <p class="muted small">انقر على كل لاعب في الإطار لإضافة هوية تتبع. بعدها يحافظ المحرك على الهوية بين الإطارات.</p>
+        <div class="calib-wrap" style="margin-top:8px"><canvas id="seedCanvas" width="${AN_W}" height="540"></canvas></div>
+        <div class="row" style="margin-top:6px;gap:10px">
+          <label class="row small" style="gap:6px;align-items:center"><input type="checkbox" id="seedBall"> الهوية التالية كرة</label>
+          <span class="muted small">انقر داخل الإطار أعلاه لتحديد اللاعبين.</span>
+        </div>
         <div class="row">
           <label class="field">من (ث)<input id="trFrom" type="number" value="0" min="0"></label>
           <label class="field">إلى (ث)<input id="trTo" type="number" placeholder="نهاية المقطع"></label>
@@ -104,14 +110,33 @@ export const video = {
     if (state.video) {
       const url = URL.createObjectURL(state.video.blob);
       videoEl.src = url;
-      videoEl.addEventListener('loadedmetadata', () => {
+      videoEl.addEventListener('loadedmetadata', async () => {
+        const dur = await videoDuration(videoEl);
         const h = Math.round(AN_W * videoEl.videoHeight / videoEl.videoWidth);
         canvasEl.height = h;
         const ov = $('#overlay', root);
         ov.width = videoEl.videoWidth; ov.height = videoEl.videoHeight;
-        if (!$('#trTo').value) $('#trTo').value = Math.floor(videoEl.duration);
+        if (!$('#trTo').value) {
+          if (dur > 0) $('#trTo').value = Math.floor(dur);
+          else toast('لم يتمكن المتصفح من قراءة مدة الفيديو — اكتب نهاية المقطع بالثواني قبل التتبع', 'warn', 6000);
+        }
         ctx = canvasEl.getContext('2d');
         drawFrame();
+        // deep link from the analysis screens: #/video?t=12.3 jumps to that moment
+        const want = Number(new URLSearchParams(location.hash.split('?')[1] ?? '').get('t'));
+        if (Number.isFinite(want) && want > 0 && (dur <= 0 || want < dur)) {
+          try { videoEl.currentTime = want; } catch { /* seek before metadata settles */ }
+          $('#tNow').textContent = timeFmt(want);
+        }
+      });
+      videoEl.addEventListener('error', () => {
+        const code = videoEl.error?.code;
+        const why = code === 4
+          ? 'صيغة الفيديو غير مدعومة في هذا المتصفح — جرّب MP4 (H.264) أو WebM.'
+          : 'تعذر تشغيل الفيديو.';
+        toast(why, 'err', 8000);
+        const box = $('#vidErr', root);
+        if (box) box.textContent = why;
       });
       videoEl.addEventListener('timeupdate', () => {
         $('#tNow').textContent = timeFmt(videoEl.currentTime);
@@ -145,6 +170,7 @@ export const video = {
     $$('[data-panel]', root).forEach(b => b.addEventListener('click', () => {
       $$('[data-panel]', root).forEach(x => x.classList.toggle('active', x === b));
       for (const p of ['calib', 'track', 'preview']) $('#panel-' + p, root).style.display = p === b.dataset.panel ? '' : 'none';
+      if (b.dataset.panel === 'track') drawFrame();
     }));
 
     /* ---- calibration ---- */
@@ -163,10 +189,9 @@ export const video = {
 
     canvasEl.addEventListener('click', e => {
       if (calibPts.length >= presetPoints.length) return;
-      const r = canvasEl.getBoundingClientRect();
-      const x = (e.clientX - r.left) * (canvasEl.width / r.width);
-      const y = (e.clientY - r.top) * (canvasEl.height / r.height);
-      calibPts.push({ x, y });
+      const pt = canvasPoint(e.clientX, e.clientY, canvasEl.getBoundingClientRect(), canvasEl.width, canvasEl.height);
+      if (!pt) return;
+      calibPts.push(pt);
       const badge = $(`[data-t="${calibPts.length - 1}"]`, root);
       if (badge) { badge.classList.add('ok'); }
       drawFrame();
@@ -220,12 +245,14 @@ export const video = {
     };
 
     // seed by tapping the frame
-    canvasEl.addEventListener('click', e => {
+    const onSeedClick = e => {
+      const src = e.currentTarget;
+      if (!src || !src.getBoundingClientRect) return;
       if ($('#panel-track', root).style.display === 'none') return;
       if (calibPts.length && calibPts.length < presetPoints.length) return;
-      const r = canvasEl.getBoundingClientRect();
-      const x = (e.clientX - r.left) * (canvasEl.width / r.width);
-      const y = (e.clientY - r.top) * (canvasEl.height / r.height);
+      const pt = canvasPoint(e.clientX, e.clientY, src.getBoundingClientRect(), canvasEl.width, canvasEl.height);
+      if (!pt) return;
+      const { x, y } = pt;
       const kind = $('#seedBall', root)?.checked ? 'ball' : 'player';
       const s = {
         id: 'tr' + Math.random().toString(36).slice(2, 8),
@@ -235,7 +262,9 @@ export const video = {
       seeds.push(s);
       renderSeeds();
       drawFrame();
-    });
+    };
+    canvasEl.addEventListener('click', onSeedClick);
+    $('#seedCanvas', root)?.addEventListener('click', onSeedClick);
 
     $('#clearSeeds', root)?.addEventListener('click', () => { seeds = []; renderSeeds(); drawFrame(); });
 
@@ -272,7 +301,11 @@ export const video = {
       if (!seeds.length) { toast('أضف هوية لاعب واحدة على الأقل', 'warn'); return; }
       const fps = Number($('#trFps', root).value);
       const from = Number($('#trFrom', root).value) || 0;
-      const to = Number($('#trTo', root).value) || videoEl.duration;
+      const to = Number($('#trTo', root).value) || await videoDuration(videoEl);
+      if (!(to > from)) {
+        toast('مدة الفيديو غير معروفة — اكتب نهاية المقطع بالثواني ثم شغّل التتبع', 'err', 6000);
+        return;
+      }
       const total = Math.floor((to - from) * fps);
       if (total > 3000) { toast('المقطع طويل جدًا لهذه المعالجة — قلّل المدة أو معدل الإطارات', 'err'); return; }
       running = true; cancelRun = false;
@@ -302,6 +335,21 @@ export const video = {
         ctx.fillStyle = '#04120b'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(String(i + 1), p.x, p.y);
       });
+      // keep the tracking panel's frame in sync so players can be tapped there
+      const sc = $('#seedCanvas', root);
+      if (sc) {
+        try {
+          const sctx = sc.getContext('2d');
+          sctx.drawImage(canvasEl, 0, 0, sc.width, sc.height);
+          for (const sd of seeds) {
+            const k = sc.width / canvasEl.width;
+            sctx.beginPath(); sctx.arc(sd.x * k, sd.y * k, 9, 0, Math.PI * 2);
+            sctx.strokeStyle = sd.team === 'A' ? '#39d98a' : '#4aa8ff'; sctx.lineWidth = 2; sctx.stroke();
+            sctx.fillStyle = '#fff'; sctx.font = '10px sans-serif'; sctx.textAlign = 'center';
+            sctx.fillText(sd.label, sd.x * k, sd.y * k - 12);
+          }
+        } catch { /* canvas not ready */ }
+      }
       // seeds
       for (const s of seeds) {
         ctx.beginPath(); ctx.arc(s.x, s.y, 9, 0, Math.PI * 2);
@@ -421,6 +469,28 @@ export const video = {
   },
   unmount() { cancelRun = true; },
 };
+
+// Maps a pointer position on a rendered canvas back to video pixel coordinates.
+// Returns null when the canvas has no layout size yet (hidden panel, zero width).
+export function canvasPoint(clientX, clientY, rect, w, h) {
+  if (!rect || !rect.width || !rect.height) return null;
+  const x = (clientX - rect.left) * (w / rect.width);
+  const y = (clientY - rect.top) * (h / rect.height);
+  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+}
+
+// Some recorders (phone camera apps, MediaRecorder) write no duration metadata, so the
+// element reports Infinity until it is seeked past the end once. Resolve it properly.
+export async function videoDuration(v) {
+  if (Number.isFinite(v.duration) && v.duration > 0) return v.duration;
+  const changed = new Promise(r => v.addEventListener('durationchange', r, { once: true }));
+  const prev = v.currentTime;
+  try { v.currentTime = 1e101; } catch { /* ignore */ }
+  await Promise.race([changed, new Promise(r => setTimeout(r, 1500))]);
+  const d = Number.isFinite(v.duration) ? v.duration : 0;
+  try { v.currentTime = prev || 0; } catch { /* ignore */ }
+  return d;
+}
 
 function seek(v, t) {
   return new Promise(res => {
