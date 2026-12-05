@@ -1,0 +1,104 @@
+// FIS application shell: boot, routing, navigation.
+import * as db from './db.js';
+import { state, boot as bootState, loadMatch } from './state.js';
+import { $, toast } from './ui.js';
+import { seedIntegrations } from './integrations.js';
+import * as core from './views.js';
+import * as vid from './views-video.js';
+import * as an from './views-analysis.js';
+
+const ROUTES = {
+  home: core.home,
+  matches: core.matches,
+  video: vid.video,
+  events: vid.events,
+  physical: an.physical,
+  heat: an.heat,
+  tactical: an.tactical,
+  setpiece: an.setpiece,
+  compare: an.compare,
+  reports: an.reports,
+  analyst: core.analyst,
+  teams: core.teams,
+  players: core.players,
+  integrations: core.integrations,
+  settings: core.settings,
+};
+
+const ORDER = ['home', 'matches', 'video', 'events', 'physical', 'heat', 'tactical', 'setpiece', 'compare', 'reports', 'analyst', 'teams', 'players', 'integrations', 'settings'];
+
+let currentView = null;
+
+async function renderRoute() {
+  const name = (location.hash.replace(/^#\/?/, '') || 'home').split('?')[0];
+  const view = ROUTES[name] ?? ROUTES.home;
+  if (currentView?.unmount) { try { currentView.unmount(); } catch {} }
+  currentView = view;
+  const host = $('#view');
+  host.innerHTML = '<div class="muted" style="padding:24px;text-align:center">…تحميل</div>';
+  try {
+    host.innerHTML = await view.render();
+    view.mount?.(host);
+  } catch (err) {
+    console.error(err);
+    host.innerHTML = `<div class="errbox">خطأ في عرض الصفحة: ${err.message}<br><span class="muted small">${(err.stack ?? '').split('\n')[1] ?? ''}</span></div>`;
+  }
+  for (const t of document.querySelectorAll('.tab')) t.classList.toggle('active', t.dataset.route === name);
+  updateChip();
+  window.scrollTo(0, 0);
+}
+
+function updateChip() {
+  const chip = $('#matchChip');
+  if (!chip) return;
+  chip.textContent = state.match ? `${state.match.home} × ${state.match.away}` : 'لا مباراة محددة';
+  chip.onclick = () => { location.hash = '#/matches'; };
+}
+
+function buildTabs() {
+  const nav = $('#tabs');
+  nav.innerHTML = ORDER.map(r => `<button class="tab" data-route="${r}">${ROUTES[r].title}</button>`).join('');
+  for (const t of nav.querySelectorAll('.tab')) {
+    t.addEventListener('click', () => { location.hash = '#/' + t.dataset.route; });
+  }
+}
+
+async function main() {
+  buildTabs();
+  try {
+    await db.openDB();
+    await seedIntegrations(db);
+    await bootState();
+  } catch (err) {
+    document.body.insertAdjacentHTML('afterbegin', `<div class="errbox" style="margin:12px">تعذر فتح قاعدة البيانات: ${err.message}. جرّب متصفح Chrome وامسح بيانات الموقع إذا تكرر.</div>`);
+  }
+  window.addEventListener('hashchange', renderRoute);
+  await renderRoute();
+
+  // network state
+  const net = $('#netState');
+  const paint = () => { if (net) net.textContent = navigator.onLine ? 'متصل' : 'بدون إنترنت — التطبيق يعمل'; };
+  paint();
+  window.addEventListener('online', paint);
+  window.addEventListener('offline', paint);
+
+  // install prompt (PWA)
+  let deferred = null;
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault(); deferred = e;
+    const btn = $('#installBtn');
+    if (btn) {
+      btn.hidden = false;
+      btn.onclick = async () => { btn.hidden = true; deferred.prompt(); await deferred.userChoice; deferred = null; };
+    }
+  });
+
+  if ('serviceWorker' in navigator) {
+    try { await navigator.serviceWorker.register('sw.js'); } catch (e) { console.warn('SW', e); }
+  }
+
+  // ask for persistent storage once
+  if (navigator.storage?.persist) { try { await navigator.storage.persist(); } catch {} }
+}
+
+main();
