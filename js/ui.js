@@ -34,7 +34,7 @@ export function modal({ title, body, actions = [], wide = false }) {
   box.append(content);
   if (actions.length) {
     const foot = el('div', { class: 'modal-foot' });
-    for (const a of actions) foot.append(el('button', { class: 'btn ' + (a.kind ?? 'ghost'), onclick: () => { const r = a.onClick?.(); if (r !== false) back.remove(); } }, a.label));
+    for (const a of actions) foot.append(el('button', { class: 'btn ' + (a.kind ?? 'ghost'), onclick: async (ev) => { const btn = ev.currentTarget; if (btn) btn.disabled = true; let r; try { r = await a.onClick?.(); } catch (err) { console.error(err); r = false; } if (btn) btn.disabled = false; if (r !== false) back.remove(); } }, a.label));
     box.append(foot);
   }
   back.append(box);
