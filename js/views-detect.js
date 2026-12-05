@@ -80,8 +80,14 @@ export const detect = {
   mount(root) {
     rootEl = root;
     videoEl = $('#dmVid', root);
-    const url = URL.createObjectURL(state.video.blob);
-    videoEl.src = url;
+    // A stored video row without a real Blob (old record, or a seeded test row)
+    // must not crash the screen: say what is wrong and how to fix it.
+    if (!(state.video?.blob instanceof Blob)) {
+      const wrap = videoEl?.parentElement;
+      if (wrap) wrap.innerHTML = '<div class="warnbox" style="margin:8px">ملف الفيديو المحفوظ للمباراة دي غير صالح (سجل من غير ملف). ارفع الفيديو من جديد من شاشة «تحليل الفيديو».</div>';
+      return;
+    }
+    videoEl.src = URL.createObjectURL(state.video.blob);
     videoEl.addEventListener('loadedmetadata', () => {
       const d = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
       const to = $('#dmTo', root);
