@@ -1,11 +1,18 @@
 // Video workspace: import, pitch calibration, tracking, overlay preview.
 import * as db from './db.js';
 import { state, loadMatch, recompute } from './state.js';
-import { $, $$, el, toast, modal, fmt, timeFmt, bytes, empty, confBadge } from './ui.js';
+import { $, $$, el, toast, modal, fmt, timeFmt, bytes, empty, confBadge, download } from './ui.js';
+import { require as requirePerm } from './access.js';
+import { exportClip, clipSupported } from './clip.js';
 import { homographyDLT, invert3, applyH } from './core/math.js';
 import { calibrationPresets, drawPitch, pitchMapper } from './core/pitch.js';
 import { Tracker, toGray, motionCandidates, assignTeams, kitSample } from './tracker.js';
-import { deriveEvents } from './events.js';
+import { deriveEvents, EVENT_TYPES } from './events.js';
+
+const allow = async (perm, action) => {
+  try { await requirePerm(perm, action); return true; }
+  catch (e) { toast(e.message, 'warn', 7000); return false; }
+};
 
 const AN_W = 960;           // analysis canvas width (all image coords live here)
 let ctx = null, videoEl = null, canvasEl = null, running = false, cancelRun = false;
@@ -79,6 +86,7 @@ export const video = {
           <label class="field">معدل التحليل (إطار/ث)<select id="trFps"><option value="2">2</option><option value="5" selected>5</option><option value="10">10</option></select></label>
         </div>
         <div class="row" style="margin-top:8px">
+          <button class="btn small ghost" id="seedFromDetect">هويات من الكشف</button>
           <button class="btn small ghost" id="autoSeed">اقتراح مواقع من الحركة</button>
           <button class="btn small ghost" id="autoTeam">تصنيف الفرق من ألوان القميص</button>
           <button class="btn small ghost" id="clearSeeds">مسح الهويات</button>
@@ -146,6 +154,7 @@ export const video = {
       $('#vidFile')?.addEventListener('change', async e => {
         const f = e.target.files[0];
         if (!f) return;
+        if (!(await allow('video.import', 'استيراد فيديو'))) return;
         toast('جارٍ حفظ الفيديو…', 'info');
         await db.put('videos', {
           matchId: state.matchId, name: f.name, type: f.type, size: f.size,
@@ -267,6 +276,38 @@ export const video = {
     $('#seedCanvas', root)?.addEventListener('click', onSeedClick);
 
     $('#clearSeeds', root)?.addEventListener('click', () => { seeds = []; renderSeeds(); drawFrame(); });
+
+    $('#seedFromDetect', root)?.addEventListener('click', async () => {
+      const rows = await db.byIndex('detections', 'matchId', state.matchId);
+      const det = rows.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))[0];
+      if (!det?.frames?.length) {
+        toast('مفيش كشف محفوظ — شغّل شاشة «الكشف الذكي» الأول', 'warn', 6000);
+        return;
+      }
+      const from = Number($('#trFrom', root).value) || 0;
+      let best = null, bd = Infinity;
+      for (const f of det.frames) { const d = Math.abs(f.t - from); if (d < bd) { bd = d; best = f; } }
+      if (!best) { toast('نتيجة الكشف فاضية', 'warn'); return; }
+      const srcW = det.video?.w || videoEl.videoWidth || canvasEl.width;
+      const k = canvasEl.width / srcW;
+      const cands = best.boxes
+        .filter(b => b.c === 0 && b.h * k >= 18)
+        .sort((a, b) => (b.w * b.h) - (a.w * a.h))
+        .slice(0, 22);
+      if (!cands.length) { toast('الكشف ملقاش لاعبين كبار كفاية في الإطار ده', 'warn', 6000); return; }
+      await seek(videoEl, best.t);
+      seeds = [];
+      for (const b of cands) {
+        seeds.push({
+          id: 'tr' + Math.random().toString(36).slice(2, 8),
+          label: '#' + (seeds.length + 1), team: 'A', playerId: null,
+          x: Math.round((b.x + b.w / 2) * k), y: Math.round((b.y + b.h / 2) * k), kind: 'player',
+          conf: b.s,
+        });
+      }
+      renderSeeds(); drawFrame();
+      toast(`أُضيف ${seeds.length} لاعب من الكشف عند ${timeFmt(best.t)} — راجع الهويات وعدّل الفرق`, 'ok', 6000);
+    });
 
     $('#autoSeed', root)?.addEventListener('click', async () => {
       if (!seedFrameImage) { toast('التقط الإطار أولًا', 'warn'); return; }
@@ -552,6 +593,7 @@ export const events = {
             <td class="row">
               ${e.status === 'candidate' ? `<button class="link" data-ok="${e.id}">تأكيد</button><button class="link" data-no="${e.id}" style="color:var(--red)">رفض</button>` : ''}
               ${state.video ? `<button class="link" data-seek="${e.t}">مشاهدة</button>` : ''}
+              ${state.video ? `<button class="link" data-clip="${e.t}">كليب</button>` : ''}
               <button class="link" data-del="${e.id}" style="color:var(--red)">حذف</button>
             </td></tr>`).join('') : '<tr><td colspan="8" class="muted">لا توجد أحداث</td></tr>'}</tbody></table>
         </div>
@@ -567,6 +609,7 @@ export const events = {
       });
     }
     const add = async (type) => {
+      if (!(await allow('events.write', 'تسجيل الأحداث'))) return;
       const t = v ? v.currentTime : Number($('#evTime').value) || 0;
       const playerId = $('#evPlayer').value || null;
       const team = $('#evTeam').value;
@@ -613,9 +656,58 @@ export const events = {
       const e = await db.get('events', b.dataset.no); await db.put('events', { ...e, status: 'rejected' }); await reload();
     }));
     $$('[data-del]', root).forEach(b => b.addEventListener('click', async () => {
+      if (!(await allow('events.delete', 'حذف الأحداث'))) return;
       await db.del('events', b.dataset.del); await reload();
     }));
     $$('[data-seek]', root).forEach(b => b.addEventListener('click', () => { if (v) { v.currentTime = Number(b.dataset.seek); v.play(); } }));
+
+    $$('[data-clip]', root).forEach(b => b.addEventListener('click', () => {
+      const t = Number(b.dataset.clip) || 0;
+      const dur = Number.isFinite(v?.duration) ? v.duration : t + 12;
+      const det = null;
+      const m = modal({
+        title: `تصدير كليب عند ${timeFmt(t)}`,
+        body: `<div class="row">
+            <label class="field">قبل الحدث (ث)<input id="cbBefore" type="number" min="0" step="1" value="5"></label>
+            <label class="field">بعد الحدث (ث)<input id="cbAfter" type="number" min="0" step="1" value="5"></label>
+          </div>
+          <label class="row small" style="gap:6px;align-items:center;margin-top:8px">
+            <input type="checkbox" id="cbBurn" checked> حرق مربعات الكشف على الكليب (لو فيه كشف محفوظ)</label>
+          <p class="muted small" style="margin-top:8px">الكليب بيتسجل من الفيديو الموجود على الجهاز، بصيغة WebM وفيديو فقط (من غير صوت).
+          التسجيل بياخد وقت المقطع نفسه تقريبًا، فسيب الشاشة مفتوحة.</p>
+          <p class="small" id="cbState"></p>`,
+        actions: [{
+          label: 'تصدير الكليب', kind: '',
+          onClick: async () => {
+            if (!(await allow('reports.export', 'تصدير الكليب'))) return false;
+            if (!clipSupported()) { toast('المتصفح ده مش بيدعم تسجيل الكليب', 'err', 6000); return false; }
+            const before = Number($('#cbBefore', m.box).value) || 0;
+            const after = Number($('#cbAfter', m.box).value) || 0;
+            const from = Math.max(0, t - before);
+            const to = Math.min(dur, t + after);
+            const burn = $('#cbBurn', m.box).checked;
+            const dets = burn ? ((await db.byIndex('detections', 'matchId', state.matchId)).sort((a, b2) => (b2.createdAt ?? '').localeCompare(a.createdAt ?? ''))[0] ?? null) : null;
+            const st = $('#cbState', m.box);
+            st.textContent = 'جارٍ التسجيل…';
+            try {
+              const r = await exportClip({
+                video: v, from, to, detections: dets, burnBoxes: !!dets,
+                onProgress: p => { st.textContent = `جارٍ التسجيل… ${timeFmt(p.t)} / ${timeFmt(p.total)}`; },
+              });
+              const name = `fis-clip-${timeFmt(t).replace(':', 'm')}s-${r.seconds}s.webm`;
+              download(name, r.blob, r.mime);
+              await db.audit('محلل', 'تصدير كليب', `${name} · ${r.frames} إطار · ${r.width}x${r.height}`);
+              toast(`تم تصدير الكليب (${r.seconds} ث · ${r.width}×${r.height})`, 'ok', 5000);
+              return true;
+            } catch (err) {
+              st.textContent = 'فشل: ' + err.message;
+              toast(err.message, 'err', 7000);
+              return false;
+            }
+          },
+        }],
+      });
+    }));
 
     async function reload() {
       const { reloadEvents } = await import('./state.js');
