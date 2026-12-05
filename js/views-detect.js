@@ -3,10 +3,11 @@
 // كل رقم على هذه الشاشة مقاس على الجهاز اللي شغّلها. لو الكشف أبطأ من الزمن
 // الحقيقي، الشاشة تقول كده صريح بدل ما تدّعي إنها سريعة.
 import * as db from './db.js';
-import { state } from './state.js';
+import { state, loadMatch } from './state.js';
 import { $, toast, empty, fmt, timeFmt, bytes, kpi, download } from './ui.js';
 import { drawBoxes, COCO, MODEL_URL } from './core/yolo.js';
 import { runDetection, seekExact, MAX_CLIP_SECONDS, MAX_FRAMES } from './detect.js';
+import { seedsFromDetection, runAutoTrack, saveTrack, deriveAndSaveEvents } from './pipeline.js';
 
 let last = null;          // آخر نتيجة كشف في الذاكرة (للعرض والتصدير)
 let stopFlag = false;
@@ -18,8 +19,15 @@ export const detect = {
   async render() {
     if (!state.match) return empty('اختر مباراة أولًا، وبعدها ارفع فيديو المباراة من شاشة تحليل الفيديو.',
       '<button class="btn" data-go="matches">المباريات</button>');
-    if (!state.video) return empty('محتاج فيديو المباراة الأول. ارفعه من شاشة «تحليل الفيديو» ثم ارجع هنا.',
-      '<button class="btn" data-go="video">تحليل الفيديو</button>');
+    if (!state.video) return `
+      <h2>الكشف الذكي — اللاعبون والكرة من البكسل</h2>
+      <div class="card" style="margin-top:10px">
+        <h3>حمّل فيديو المباراة</h3>
+        <p class="muted small">بمجرد ما تختار الملف، بيتحفظ على الجهاز ويبدأ التحليل التلقائي
+        (كشف اللاعبين والكرة على أول 60 ثانية) من غير أي خطوات زيادة.</p>
+        <label class="btn" for="dmFile" style="display:inline-block;margin-top:8px">تحميل فيديو وتحليله</label>
+        <input type="file" id="dmFile" accept="video/*" style="display:none">
+      </div>`;
 
     const saved = (await db.byIndex('detections', 'matchId', state.matchId))[0] ?? null;
     last = saved;
@@ -79,15 +87,35 @@ export const detect = {
 
   mount(root) {
     rootEl = root;
+
+    // Upload straight from this screen: save the file, then analyse it with no extra taps.
+    $('#dmFile', root)?.addEventListener('change', async e => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        toast('جارٍ حفظ الفيديو…', 'info');
+        for (const old of await db.byIndex('videos', 'matchId', state.matchId)) await db.del('videos', old.id);
+        await db.put('videos', {
+          matchId: state.matchId, name: f.name, type: f.type, size: f.size, blob: f, addedAt: new Date().toISOString(),
+        });
+        await db.audit('محلل', 'استيراد فيديو', f.name);
+        location.hash = '#/detect?auto=1';
+        location.reload();
+      } catch (err) {
+        toast('تعذر حفظ الفيديو: ' + err.message, 'err', 7000);
+      }
+    });
+
     videoEl = $('#dmVid', root);
-    // A stored video row without a real Blob (old record, or a seeded test row)
-    // must not crash the screen: say what is wrong and how to fix it.
+    if (!videoEl) return;
     if (!(state.video?.blob instanceof Blob)) {
-      const wrap = videoEl?.parentElement;
+      const wrap = videoEl.parentElement;
       if (wrap) wrap.innerHTML = '<div class="warnbox" style="margin:8px">ملف الفيديو المحفوظ للمباراة دي غير صالح (سجل من غير ملف). ارفع الفيديو من جديد من شاشة «تحليل الفيديو».</div>';
       return;
     }
     videoEl.src = URL.createObjectURL(state.video.blob);
+
+    const auto = new URLSearchParams(location.hash.split('?')[1] ?? '').get('auto') === '1';
     videoEl.addEventListener('loadedmetadata', () => {
       const d = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
       const to = $('#dmTo', root);
@@ -95,33 +123,36 @@ export const detect = {
       const ov = $('#dmOverlay', root);
       if (ov) { ov.width = videoEl.videoWidth; ov.height = videoEl.videoHeight; }
       if (last) renderResult(root, last);
+      if (auto) {
+        $('#dmLive', root).textContent = 'تحليل تلقائي بعد الرفع…';
+        startRun(root, { size: 320, fps: 2, from: 0, to: Math.min(MAX_CLIP_SECONDS, d || 60), auto: true });
+      }
     });
     videoEl.addEventListener('error', () => toast('تعذر تشغيل الفيديو في هذا المتصفح — جرّب MP4 (H.264) أو WebM', 'err', 7000));
 
-    $('#dmRun', root)?.addEventListener('click', async () => {
-      const size = Number($('#dmSize', root).value);
-      const fps = Number($('#dmFps', root).value);
-      const from = Number($('#dmFrom', root).value) || 0;
-      const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
-      const to = Number($('#dmTo', root).value) || dur;
+    async function startRun(root, opts) {
+      const size = opts.size, fps = opts.fps, from = opts.from, to = opts.to;
       if (!(to > from)) { toast('حدد نهاية المقطع بالثواني (الفيديو من غير مدة معروفة)', 'warn'); return; }
       const btn = $('#dmRun', root), stop = $('#dmStop', root);
-      btn.disabled = true; stop.hidden = false;
+      if (btn) btn.disabled = true;
+      if (stop) stop.hidden = false;
       stopFlag = false;
-      $('#dmLive', root).textContent = 'تحميل الموديل…';
-      $('#dmResult', root).innerHTML = '';
+      const live = $('#dmLive', root);
+      if (live) live.textContent = 'تحميل الموديل…';
+      const resHost = $('#dmResult', root);
+      if (resHost) resHost.innerHTML = '';
       try {
         const res = await runDetection({
           video: videoEl, from, to, fps, size,
           shouldStop: () => stopFlag,
           onProgress: p => {
             if (p.phase === 'model') {
-              $('#dmLive', root).textContent = `تنزيل الموديل… ${Math.round(p.pct * 100)}%${p.total ? ` (${bytes(p.got)} / ${bytes(p.total)})` : ''}`;
-              $('#dmBar', root).style.width = `${Math.round(p.pct * 100)}%`;
+              if (live) live.textContent = `تنزيل الموديل… ${Math.round(p.pct * 100)}%${p.total ? ` (${bytes(p.got)} / ${bytes(p.total)})` : ''}`;
+              const bar = $('#dmBar', root); if (bar) bar.style.width = `${Math.round(p.pct * 100)}%`;
             } else {
-              $('#dmBar', root).style.width = `${Math.round(p.pct * 100)}%`;
-              $('#dmProgTxt', root).textContent = `${p.done} / ${p.total} إطار`;
-              $('#dmLive', root).textContent = `زمن الإطار: ${fmt(p.ms, 0)} م.ث · تقديري المتبقي: ${timeFmt(Math.max(0, ((p.total - p.done) * p.ms) / 1000))}`;
+              const bar = $('#dmBar', root); if (bar) bar.style.width = `${Math.round(p.pct * 100)}%`;
+              const pt = $('#dmProgTxt', root); if (pt) pt.textContent = `${p.done} / ${p.total} إطار`;
+              if (live) live.textContent = `زمن الإطار: ${fmt(p.ms, 0)} م.ث · تقديري المتبقي: ${timeFmt(Math.max(0, ((p.total - p.done) * p.ms) / 1000))}`;
             }
           },
           onFrame: ({ frame }) => paintFrame(root, frame),
@@ -134,22 +165,83 @@ export const detect = {
         };
         await db.put('detections', last);
         await db.audit('محلل', 'كشف تلقائي', `${res.stats.frames} إطار · ${size}px · ${res.stats.avgMs} م.ث/إطار`);
-        $('#dmProgTxt', root).textContent = `${res.stats.frames} إطار`;
-        $('#dmLive', root).textContent = `خلص: ${res.stats.frames} إطار في ${fmt(res.stats.elapsedMs / 1000, 1)} ثانية.`;
+        const pt = $('#dmProgTxt', root); if (pt) pt.textContent = `${res.stats.frames} إطار`;
+        if (live) live.textContent = `خلص: ${res.stats.frames} إطار في ${fmt(res.stats.elapsedMs / 1000, 1)} ثانية.`;
         renderResult(root, last);
         toast('تم حفظ نتيجة الكشف', 'ok');
+        if (opts.auto) await autoChain(root, last);
       } catch (err) {
         console.error(err);
-        $('#dmLive', root).textContent = '';
+        if (live) live.textContent = '';
         toast(err.message || String(err), 'err', 7000);
       } finally {
-        btn.disabled = false; stop.hidden = true;
+        if (btn) btn.disabled = false;
+        if (stop) stop.hidden = true;
       }
+    }
+
+    // The rest of the pipeline after an automatic run: seeds -> track -> candidate events.
+    async function autoChain(root, det) {
+      const host = $('#dmResult', root);
+      if (!host) return;
+      const box = document.createElement('div');
+      box.className = 'card';
+      box.style.marginTop = '10px';
+      box.innerHTML = '<h3>التحليل التلقائي</h3><p class="small" id="autoMsg">…</p>';
+      host.append(box);
+      const msg = $('#autoMsg', box);
+
+      if (!state.calib) {
+        msg.innerHTML = `الكشف خلص (${det.stats.frames} إطار · ${det.stats.avgPersons} لاعب/إطار).
+          الأحداث والمسافات محتاجة <b>معايرة الملعب</b> مرة واحدة لكل فيديو: 4 نقرات على أرضية الملعب،
+          وبعدها كل التحليل التلقائي بيشتغل لوحده.
+          <div class="row" style="margin-top:8px"><button class="btn small" id="autoCalib">معايرة الملعب الآن</button></div>`;
+        $('#autoCalib', box)?.addEventListener('click', () => { location.hash = '#/video'; });
+        return;
+      }
+
+      msg.textContent = 'الكشف خلص — جارٍ تتبع اللاعبين من الكشف…';
+      try {
+        const { seeds } = seedsFromDetection(det, det.params.from, 960);
+        if (!seeds.length) { msg.textContent = 'الكشف ملقاش لاعبين كبار كفاية في بداية المقطع — مفيش تتبع ممكن.'; return; }
+        const track = await runAutoTrack({
+          video: videoEl, calib: state.calib, seeds,
+          from: det.params.from, to: det.params.to,
+          fps: Math.min(5, Math.max(2, det.params.fps * 2)), canvasW: 960,
+          onProgress: p => { msg.textContent = `تتبع اللاعبين… ${p.done} / ${p.total}`; },
+        });
+        await saveTrack({ matchId: state.matchId, track, calibRms: state.calib.rms });
+        const n = await deriveAndSaveEvents({
+          matchId: state.matchId, track,
+          dims: state.match?.pitch ?? { length: 105, width: 68 }, players: track.players,
+        });
+        await loadMatch();
+        const why0 = n === 0
+          ? `<br><span class="muted small">0 حدث مرشح: الأحداث بتتولد من حركة الكرة، والكورة مش متكتشفة في المقطع ده
+             (جرب جودة 640 من الإعدادات فوق، أو علّم الكرة يدويًا من شاشة تحليل الفيديو).</span>`
+          : '';
+        msg.innerHTML = `تم: ${det.stats.frames} إطار كشف · ${track.frames.length} إطار تتبع · <b>${n} حدث مرشح</b> للمراجعة.${why0}
+          <div class="row" style="margin-top:8px"><button class="btn small" id="autoEvents">راجع الأحداث</button>
+          <button class="btn small ghost" id="autoCoach">لوحة المدرب</button></div>`;
+        $('#autoEvents', box)?.addEventListener('click', () => { location.hash = '#/events'; });
+        $('#autoCoach', box)?.addEventListener('click', () => { location.hash = '#/coach'; });
+      } catch (err) {
+        console.error(err);
+        msg.textContent = 'التتبع التلقائي وقف: ' + err.message;
+      }
+    }
+
+    $('#dmRun', root)?.addEventListener('click', () => {
+      const size = Number($('#dmSize', root).value);
+      const fps = Number($('#dmFps', root).value);
+      const from = Number($('#dmFrom', root).value) || 0;
+      const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+      const to = Number($('#dmTo', root).value) || dur;
+      startRun(root, { size, fps, from, to, auto: false });
     });
 
     $('#dmStop', root)?.addEventListener('click', () => { stopFlag = true; });
   },
-
   unmount() { stopFlag = true; },
 };
 
