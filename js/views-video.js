@@ -1,0 +1,558 @@
+// Video workspace: import, pitch calibration, tracking, overlay preview.
+import * as db from './db.js';
+import { state, loadMatch, recompute } from './state.js';
+import { $, $$, el, toast, modal, fmt, timeFmt, bytes, empty, confBadge } from './ui.js';
+import { homographyDLT, invert3, applyH } from './core/math.js';
+import { calibrationPresets, drawPitch, pitchMapper } from './core/pitch.js';
+import { Tracker, toGray, motionCandidates, assignTeams, kitSample } from './tracker.js';
+import { deriveEvents } from './events.js';
+
+const AN_W = 960;           // analysis canvas width (all image coords live here)
+let ctx = null, videoEl = null, canvasEl = null, running = false, cancelRun = false;
+let seeds = [];             // {id,label,team,playerId,x,y,kind}
+let calibPts = [];          // {x,y}
+let presetPoints = [];
+let tracker = null;
+let seedFrameImage = null;
+
+export const video = {
+  title: 'تحليل الفيديو',
+  async render() {
+    if (!state.match) return empty('اختر مباراة أولًا.', '<button class="btn" data-go="matches">المباريات</button>');
+    if (!state.video) {
+      return `<h2>فيديو المباراة</h2>
+        <div class="card" style="margin-top:10px">
+          <p class="muted small">اختر ملف فيديو المباراة من جهازك. يُحفظ داخل قاعدة البيانات المحلية، ويُستورد مرة واحدة.</p>
+          <input type="file" id="vidFile" accept="video/*">
+          <p class="muted small" style="margin-top:8px">نصيحة: فيديو بزاوية ثابتة (كاميرا ثابتة أو حامل) يعطي أفضل معايرة وتتبع.</p>
+        </div>`;
+    }
+    const v = state.video;
+    return `
+      <div class="between"><h2>تحليل الفيديو — ${state.match.home} × ${state.match.away}</h2>
+        <div class="row"><span class="badge">${v.name}</span><span class="badge">${bytes(v.size)}</span>
+        <button class="link" id="delVid">حذف الفيديو</button></div></div>
+
+      <div class="video-wrap" style="margin-top:10px">
+        <video id="vid" controls playsinline preload="metadata"></video>
+        <canvas id="overlay" class="overlay"></canvas>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <span class="badge mono" id="tNow">00:00</span>
+        <button class="btn small ghost" id="frameBtn">التقاط الإطار الحالي</button>
+        <button class="btn small ghost" id="playPause">تشغيل/إيقاف</button>
+        <span class="spacer"></span>
+        <span class="muted small">${state.calib ? 'معايرة: ✓ خطأ ' + fmt(state.calib.rms, 2) + ' م' : 'لا معايرة'}</span>
+      </div>
+
+      <div class="row" style="margin-top:12px;gap:6px">
+        <button class="tab active" data-panel="calib">1) معايرة الملعب</button>
+        <button class="tab" data-panel="track">2) التتبع</button>
+        <button class="tab" data-panel="preview">3) المعاينة</button>
+      </div>
+
+      <div id="panel-calib" class="card" style="margin-top:10px">
+        <div class="between"><h3>معايرة الملعب (هوموغرافي من 4 نقاط)</h3>
+          <select id="preset" style="max-width:280px">${calibrationPresets(state.match.pitch).map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></div>
+        <p class="muted small" style="margin-top:6px">اضغط «التقاط الإطار»، ثم انقر على النقاط الأربعة بالترتيب المذكور. تُحوَّل بعدها كل نقطة على الشاشة إلى إحداثيات بالأمتار.</p>
+        <div id="calibTargets" class="row" style="margin:8px 0"></div>
+        <div class="calib-wrap"><canvas id="calibCanvas" width="${AN_W}" height="540"></canvas></div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn small" id="saveCalib" disabled>حفظ المعايرة</button>
+          <button class="btn small ghost" id="resetCalib">إعادة النقاط</button>
+          <span class="muted small" id="calibMsg"></span>
+        </div>
+      </div>
+
+      <div id="panel-track" class="card" style="margin-top:10px;display:none">
+        <h3>تتبع اللاعبين</h3>
+        <p class="muted small">انقر على كل لاعب في الإطار لإضافة هوية تتبع. بعدها يحافظ المحرك على الهوية بين الإطارات.</p>
+        <div class="row">
+          <label class="field">من (ث)<input id="trFrom" type="number" value="0" min="0"></label>
+          <label class="field">إلى (ث)<input id="trTo" type="number" placeholder="نهاية المقطع"></label>
+          <label class="field">معدل التحليل (إطار/ث)<select id="trFps"><option value="2">2</option><option value="5" selected>5</option><option value="10">10</option></select></label>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn small ghost" id="autoSeed">اقتراح مواقع من الحركة</button>
+          <button class="btn small ghost" id="autoTeam">تصنيف الفرق من ألوان القميص</button>
+          <button class="btn small ghost" id="clearSeeds">مسح الهويات</button>
+          <span class="spacer"></span>
+          <span class="badge" id="seedCount">0 هوية</span>
+        </div>
+        <div id="seedList" class="list" style="margin-top:8px"></div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn" id="runTrack" ${state.calib ? '' : 'disabled'}>ابدأ التتبع</button>
+          <button class="btn small danger" id="stopTrack" style="display:none">إيقاف</button>
+          <div class="progress" style="flex:1;min-width:120px"><span id="prog" style="width:0%"></span></div>
+          <span class="muted small" id="progTxt"></span>
+        </div>
+        ${state.calib ? '' : '<p class="warnbox" style="margin-top:8px">التتبع يحتاج معايرة أولًا لتحويل المواضع إلى أمتار.</p>'}
+        ${state.track ? `<p class="okbox" style="margin-top:8px">يوجد تتبع محفوظ: ${state.track.frames.length} إطار · ${state.track.players.length} هوية · ${timeFmt(state.track.frames.at(-1)?.t ?? 0)}</p>` : ''}
+      </div>
+
+      <div id="panel-preview" class="card" style="margin-top:10px;display:none">
+        <h3>معاينة التتبع فوق الفيديو</h3>
+        <p class="muted small">شغّل الفيديو وستظهر مواضع اللاعبين المتتبعة. النقاط الباهتة تعني ثقة منخفضة.</p>
+        <div id="prevLegend" class="row"></div>
+      </div>
+    `;
+  },
+
+  mount(root) {
+    videoEl = $('#vid', root);
+    canvasEl = $('#calibCanvas', root);
+    if (state.video) {
+      const url = URL.createObjectURL(state.video.blob);
+      videoEl.src = url;
+      videoEl.addEventListener('loadedmetadata', () => {
+        const h = Math.round(AN_W * videoEl.videoHeight / videoEl.videoWidth);
+        canvasEl.height = h;
+        const ov = $('#overlay', root);
+        ov.width = videoEl.videoWidth; ov.height = videoEl.videoHeight;
+        if (!$('#trTo').value) $('#trTo').value = Math.floor(videoEl.duration);
+        ctx = canvasEl.getContext('2d');
+        drawFrame();
+      });
+      videoEl.addEventListener('timeupdate', () => {
+        $('#tNow').textContent = timeFmt(videoEl.currentTime);
+        drawOverlay();
+      });
+    } else {
+      $('#vidFile')?.addEventListener('change', async e => {
+        const f = e.target.files[0];
+        if (!f) return;
+        toast('جارٍ حفظ الفيديو…', 'info');
+        await db.put('videos', {
+          matchId: state.matchId, name: f.name, type: f.type, size: f.size,
+          blob: f, addedAt: new Date().toISOString(),
+        });
+        await db.audit('محلل', 'استيراد فيديو', f.name);
+        await loadMatch();
+        toast('تم حفظ الفيديو', 'ok');
+        location.reload();
+      });
+      return;
+    }
+
+    $('#delVid', root)?.addEventListener('click', async () => {
+      if (!confirm('حذف فيديو هذه المباراة؟')) return;
+      await db.del('videos', state.video.id);
+      await loadMatch();
+      location.reload();
+    });
+    $('#playPause', root)?.addEventListener('click', () => videoEl.paused ? videoEl.play() : videoEl.pause());
+    $('#frameBtn', root)?.addEventListener('click', () => { drawFrame(); toast('تم التقاط الإطار', 'ok'); });
+    $$('[data-panel]', root).forEach(b => b.addEventListener('click', () => {
+      $$('[data-panel]', root).forEach(x => x.classList.toggle('active', x === b));
+      for (const p of ['calib', 'track', 'preview']) $('#panel-' + p, root).style.display = p === b.dataset.panel ? '' : 'none';
+    }));
+
+    /* ---- calibration ---- */
+    const targets = () => calibrationPresets(state.match.pitch).find(p => p.id === $('#preset', root).value).points;
+    const refreshTargets = () => {
+      presetPoints = targets();
+      calibPts = [];
+      $('#calibTargets', root).innerHTML = presetPoints.map((p, i) =>
+        `<span class="badge" data-t="${i}">${i + 1}. ${p.name}</span>`).join('');
+      $('#saveCalib', root).disabled = true;
+      $('#calibMsg', root).textContent = '';
+      drawFrame();
+    };
+    $('#preset', root)?.addEventListener('change', refreshTargets);
+    refreshTargets();
+
+    canvasEl.addEventListener('click', e => {
+      if (calibPts.length >= presetPoints.length) return;
+      const r = canvasEl.getBoundingClientRect();
+      const x = (e.clientX - r.left) * (canvasEl.width / r.width);
+      const y = (e.clientY - r.top) * (canvasEl.height / r.height);
+      calibPts.push({ x, y });
+      const badge = $(`[data-t="${calibPts.length - 1}"]`, root);
+      if (badge) { badge.classList.add('ok'); }
+      drawFrame();
+      if (calibPts.length === presetPoints.length) {
+        const H = homographyDLT(calibPts, presetPoints);
+        if (!H.ok) { $('#calibMsg', root).innerHTML = `<span style="color:var(--red)">${H.reason}</span>`; return; }
+        $('#calibMsg', root).innerHTML = `خطأ إعادة الإسقاط: <b>${fmt(H.rms, 2)} م</b> ${H.rms < 1 ? '— معايرة جيدة' : H.rms < 2.5 ? '— مقبولة' : '— ضعيفة، أعد النقر بدقة'}`;
+        $('#saveCalib', root).disabled = false;
+        canvasEl._H = H;
+      }
+    });
+
+    $('#resetCalib', root)?.addEventListener('click', refreshTargets);
+    $('#saveCalib', root)?.addEventListener('click', async () => {
+      const H = canvasEl._H;
+      if (!H?.ok) return;
+      await db.put('calibrations', {
+        matchId: state.matchId, H: H.H, rms: H.rms, imagePoints: calibPts,
+        pitchPoints: presetPoints.map(p => ({ x: p.x, y: p.y })), preset: $('#preset', root).value,
+        canvas: { w: canvasEl.width, h: canvasEl.height }, createdAt: new Date().toISOString(),
+      });
+      await loadMatch();
+      toast('تم حفظ المعايرة', 'ok');
+      location.reload();
+    });
+
+    /* ---- tracking ---- */
+    const seedListEl = $('#seedList', root);
+    const renderSeeds = () => {
+      $('#seedCount', root).textContent = seeds.length + ' هوية';
+      seedListEl.innerHTML = seeds.map((s, i) => `
+        <div class="item" style="cursor:default">
+          <div class="row"><span class="badge ${s.team === 'A' ? 'ok' : 'blue'}">${s.team === 'A' ? 'فريقنا' : 'الخصم'}</span>
+            <strong>${s.label}</strong>${s.kind === 'ball' ? '<span class="badge warn">كرة</span>' : ''}</div>
+          <div class="row">
+            <select data-team="${s.id}" style="width:auto">${['A', 'B'].map(t => `<option value="${t}" ${s.team === t ? 'selected' : ''}>${t === 'A' ? 'فريقنا' : 'الخصم'}</option>`).join('')}</select>
+            <select data-player="${s.id}" style="width:auto"><option value="">— لاعب —</option>
+              ${state.players.map(p => `<option value="${p.id}" ${s.playerId === p.id ? 'selected' : ''}>${p.name}</option>`).join('')}</select>
+            <button class="link" data-del="${s.id}" style="color:var(--red)">حذف</button>
+          </div>
+        </div>`).join('');
+      $$('[data-team]', seedListEl).forEach(sel => sel.addEventListener('change', e => {
+        const s = seeds.find(x => x.id === sel.dataset.team); s.team = e.target.value; drawFrame();
+      }));
+      $$('[data-player]', seedListEl).forEach(sel => sel.addEventListener('change', e => {
+        const s = seeds.find(x => x.id === sel.dataset.player); s.playerId = e.target.value || null;
+      }));
+      $$('[data-del]', seedListEl).forEach(b => b.addEventListener('click', () => {
+        seeds = seeds.filter(x => x.id !== b.dataset.del); renderSeeds(); drawFrame();
+      }));
+    };
+
+    // seed by tapping the frame
+    canvasEl.addEventListener('click', e => {
+      if ($('#panel-track', root).style.display === 'none') return;
+      if (calibPts.length && calibPts.length < presetPoints.length) return;
+      const r = canvasEl.getBoundingClientRect();
+      const x = (e.clientX - r.left) * (canvasEl.width / r.width);
+      const y = (e.clientY - r.top) * (canvasEl.height / r.height);
+      const kind = $('#seedBall', root)?.checked ? 'ball' : 'player';
+      const s = {
+        id: 'tr' + Math.random().toString(36).slice(2, 8),
+        label: kind === 'ball' ? 'الكرة' : '#' + (seeds.filter(v => v.kind !== 'ball').length + 1),
+        team: 'A', playerId: null, x, y, kind,
+      };
+      seeds.push(s);
+      renderSeeds();
+      drawFrame();
+    });
+
+    $('#clearSeeds', root)?.addEventListener('click', () => { seeds = []; renderSeeds(); drawFrame(); });
+
+    $('#autoSeed', root)?.addEventListener('click', async () => {
+      if (!seedFrameImage) { toast('التقط الإطار أولًا', 'warn'); return; }
+      const t = videoEl.currentTime;
+      await seek(videoEl, Math.min(videoEl.duration - 0.05, t + 0.6));
+      const img2 = grabGray();
+      await seek(videoEl, t);
+      const cands = motionCandidates(img2, seedFrameImage, { threshold: 26, minArea: 120, maxCandidates: 24 });
+      if (!cands.length) { toast('لم أجد حركة كافية — حرّك الإطار الزمني أو انقر يدويًا', 'warn'); return; }
+      for (const c of cands) {
+        seeds.push({ id: 'tr' + Math.random().toString(36).slice(2, 8), label: '#' + (seeds.length + 1), team: 'A', playerId: null, x: c.x, y: c.y, kind: 'player', conf: c.conf });
+      }
+      renderSeeds(); drawFrame();
+      toast(`أُضيفت ${cands.length} هوية مقترحة من الحركة — احذف ما ليس لاعبًا`, 'ok', 5000);
+    });
+
+    $('#autoTeam', root)?.addEventListener('click', () => {
+      if (!seedFrameImage) { toast('التقط الإطار أولًا', 'warn'); return; }
+      const fake = seeds.filter(s => s.kind !== 'ball').map(s => {
+        const t = new Tracker();
+        const k = kitSample({ data: seedFrameImage.rgba, width: seedFrameImage.width, height: seedFrameImage.height }, s.x, s.y, 26);
+        return { kit: k, team: null, id: s.id };
+      });
+      const res = assignTeams(fake);
+      if (!res.ok) { toast(res.reason ?? 'تعذر تصنيف الفرق', 'warn'); return; }
+      for (const f of fake) { const s = seeds.find(x => x.id === f.id); if (s) s.team = f.team ?? 'A'; }
+      renderSeeds(); drawFrame();
+      toast(`صُنّفت الفرق من الألوان (${res.a} / ${res.b}) — راجعها وعدّل إن لزم`, 'ok', 5000);
+    });
+
+    $('#runTrack', root)?.addEventListener('click', async () => {
+      if (!seeds.length) { toast('أضف هوية لاعب واحدة على الأقل', 'warn'); return; }
+      const fps = Number($('#trFps', root).value);
+      const from = Number($('#trFrom', root).value) || 0;
+      const to = Number($('#trTo', root).value) || videoEl.duration;
+      const total = Math.floor((to - from) * fps);
+      if (total > 3000) { toast('المقطع طويل جدًا لهذه المعالجة — قلّل المدة أو معدل الإطارات', 'err'); return; }
+      running = true; cancelRun = false;
+      $('#runTrack', root).disabled = true;
+      $('#stopTrack', root).style.display = '';
+      await runTracking({ fps, from, to, total, root });
+    });
+    $('#stopTrack', root)?.addEventListener('click', () => { cancelRun = true; });
+
+    /* ---- preview ---- */
+    if (state.track) {
+      const legend = $('#prevLegend', root);
+      if (legend) {
+        legend.innerHTML = state.track.players.map(p => `<span class="badge ${p.team === 'A' ? 'ok' : 'blue'}">${p.label} — ${p.team === 'A' ? 'فريقنا' : 'الخصم'}</span>`).join('');
+      }
+    }
+
+    /* ---- helpers ---- */
+    async function drawFrame() {
+      if (!ctx) return;
+      try { ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height); } catch { /* frame not ready */ }
+      seedFrameImage = grabGray();
+      // calibration points
+      calibPts.forEach((p, i) => {
+        ctx.beginPath(); ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(57,217,138,.9)'; ctx.fill();
+        ctx.fillStyle = '#04120b'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(i + 1), p.x, p.y);
+      });
+      // seeds
+      for (const s of seeds) {
+        ctx.beginPath(); ctx.arc(s.x, s.y, 9, 0, Math.PI * 2);
+        ctx.strokeStyle = s.team === 'A' ? '#39d98a' : '#4aa8ff'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.font = '10px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText(s.label, s.x, s.y - 12);
+      }
+    }
+
+    function grabGray() {
+      if (!ctx) return null;
+      const w = canvasEl.width, h = canvasEl.height;
+      const img = ctx.getImageData(0, 0, w, h);
+      const g = toGray(img);
+      return { gray: g.gray, rgba: img.data, width: w, height: h };
+    }
+
+    function drawOverlay() {
+      const ov = $('#overlay', root);
+      if (!ov || !state.track || !state.calib) return;
+      const c = ov.getContext('2d');
+      c.clearRect(0, 0, ov.width, ov.height);
+      const t = videoEl.currentTime;
+      const frames = state.track.frames;
+      let best = null, bd = Infinity;
+      for (const f of frames) { const d = Math.abs(f.t - t); if (d < bd) { bd = d; best = f; } }
+      if (!best || bd > 1.5) return;
+      const inv = invert3(state.calib.H);
+      if (!inv) return;
+      const sx = ov.width / state.track.canvas.w, sy = ov.height / state.track.canvas.h;
+      for (const [id, p] of Object.entries(best.pos ?? {})) {
+        const tr = state.track.players.find(x => x.id === id);
+        if (!tr) continue;
+        const img = applyH(inv, { x: p[0], y: p[1] });
+        if (!img) continue;
+        c.beginPath();
+        c.arc(img.x * sx, img.y * sy, 8, 0, Math.PI * 2);
+        c.strokeStyle = p[2] > 0.5 ? (tr.team === 'A' ? '#39d98a' : '#4aa8ff') : 'rgba(255,255,255,.35)';
+        c.lineWidth = 2; c.stroke();
+        c.fillStyle = '#fff'; c.font = '10px sans-serif'; c.textAlign = 'center';
+        c.fillText(tr.label, img.x * sx, img.y * sy - 12);
+      }
+      if (best.ball) {
+        const img = applyH(inv, { x: best.ball[0], y: best.ball[1] });
+        if (img) { c.beginPath(); c.arc(img.x * sx, img.y * sy, 5, 0, Math.PI * 2); c.fillStyle = '#f0b429'; c.fill(); }
+      }
+    }
+
+    async function runTracking({ fps, from, to, total, root }) {
+      const H = state.calib.H;
+      tracker = new Tracker({ dt: 1 / fps, patchSize: 26, searchRadius: 14, minScore: 0.5 });
+      await seek(videoEl, from);
+      ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
+      const img0 = grabGray();
+      for (const s of seeds) {
+        const t = tracker.seed(img0, s.x, s.y, { kind: s.kind, label: s.label });
+        t.team = s.team; t.playerId = s.playerId ?? null; t._seedId = s.id;
+      }
+      const frames = [];
+      const dt = 1 / fps;
+      for (let i = 0; i < total; i++) {
+        if (cancelRun) break;
+        const t = from + i * dt;
+        if (t > to) break;
+        if (i > 0) {
+          await seek(videoEl, t);
+          ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
+        }
+        const img = grabGray();
+        const res = tracker.step(img, t);
+        const pos = {};
+        for (const r of res) {
+          const tr = tracker.tracks.find(x => x.id === r.id);
+          if (tr?.kind === 'ball') continue;
+          const pitch = applyH(H, { x: r.x, y: r.y });
+          if (!pitch) continue;
+          pos[tr._seedId] = [Math.round(pitch.x * 100) / 100, Math.round(pitch.y * 100) / 100, Math.round(r.conf * 100) / 100];
+        }
+        const ballTr = res.find(r => tracker.tracks.find(x => x.id === r.id)?.kind === 'ball');
+        let ball = null;
+        if (ballTr) { const p = applyH(H, { x: ballTr.x, y: ballTr.y }); if (p) ball = [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100, Math.round(ballTr.conf * 100) / 100]; }
+        frames.push({ t: Math.round(t * 100) / 100, pos, ball });
+        if (i % 5 === 0) {
+          $('#prog', root).style.width = Math.round((i / total) * 100) + '%';
+          $('#progTxt', root).textContent = `${i} / ${total}`;
+          await new Promise(r => setTimeout(r, 0));
+        }
+      }
+      running = false;
+      $('#runTrack', root).disabled = false;
+      $('#stopTrack', root).style.display = 'none';
+      $('#prog', root).style.width = '100%';
+      $('#progTxt', root).textContent = `${frames.length} إطار`;
+
+      const players = seeds.filter(s => s.kind !== 'ball').map(s => ({
+        id: s.id, label: s.label, team: s.team, playerId: s.playerId ?? null,
+      }));
+      // replace previous track for this match
+      for (const old of await db.byIndex('tracks', 'matchId', state.matchId)) await db.del('tracks', old.id);
+      await db.put('tracks', {
+        matchId: state.matchId, fps, players, frames,
+        canvas: { w: canvasEl.width, h: canvasEl.height },
+        calibRms: state.calib.rms, createdAt: new Date().toISOString(),
+      });
+      // auto-link squad players that were assigned
+      for (const s of seeds) {
+        if (s.playerId) {
+          const p = await db.get('players', s.playerId);
+          if (p && p.trackId !== s.id) await db.put('players', { ...p, trackId: s.id });
+        }
+      }
+      await db.audit('محلل', 'تتبع فيديو', `${frames.length} إطار`);
+      await loadMatch();
+      toast('تم حفظ التتبع وحساب المؤشرات', 'ok');
+      location.reload();
+    }
+  },
+  unmount() { cancelRun = true; },
+};
+
+function seek(v, t) {
+  return new Promise(res => {
+    const onSeek = () => { v.removeEventListener('seeked', onSeek); res(); };
+    v.addEventListener('seeked', onSeek);
+    try { v.currentTime = t; } catch { res(); }
+    setTimeout(res, 1200);   // never hang on a stubborn decoder
+  });
+}
+
+/* ---------------- EVENTS ---------------- */
+export const events = {
+  title: 'الأحداث',
+  async render() {
+    if (!state.match) return empty('اختر مباراة أولًا.');
+    const evs = state.events;
+    const confirmed = evs.filter(e => e.status === 'confirmed');
+    const cands = evs.filter(e => e.status === 'candidate');
+    const groups = ['off', 'def', 'set', 'other'];
+    return `
+      <div class="between"><h2>تسجيل الأحداث</h2>
+        <div class="row"><span class="badge ok">${confirmed.length} مؤكد</span><span class="badge warn">${cands.length} مرشح</span></div></div>
+
+      ${state.video ? `<div class="video-wrap" style="margin-top:10px"><video id="vid2" controls playsinline preload="metadata"></video></div>
+        <div class="row" style="margin-top:6px"><span class="badge mono" id="tNow2">00:00</span>
+        <span class="muted small">اضغط على نوع الحدث في اللحظة نفسها.</span></div>` :
+        `<div class="warnbox" style="margin-top:10px">لا يوجد فيديو لهذه المباراة — يمكنك تسجيل الأحداث بالوقت يدويًا لكن بدون تثبيت على الفيديو.</div>`}
+
+      <div class="card" style="margin-top:10px">
+        <div class="row" style="margin-bottom:8px">
+          <label class="field">اللاعب<select id="evPlayer"><option value="">— بدون —</option>
+            ${state.players.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></label>
+          <label class="field">الفريق<select id="evTeam"><option value="A">فريقنا</option><option value="B">الخصم</option></select></label>
+          <label class="field">الوقت (ث)<input id="evTime" type="number" step="0.1" value="0"></label>
+        </div>
+        ${groups.map(g => `
+          <h4 style="margin:10px 0 6px">${({ off: 'هجومي', def: 'دفاعي', set: 'كرات ثابتة', other: 'أخرى' })[g]}</h4>
+          <div class="palette">
+            ${Object.entries(EVENT_TYPES).filter(([, v]) => v.group === g).map(([k, v]) => `
+              <button class="ev-btn ${g}" data-ev="${k}">${v.name}</button>`).join('')}
+          </div>`).join('')}
+        <div class="row" style="margin-top:10px">
+          <button class="btn small ghost" id="derive">استخراج مرشحين من التتبع</button>
+          <span class="muted small">المرشحون لا يُحتسبون في الأرقام قبل تأكيدك.</span>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <h3>الأحداث (${evs.length})</h3>
+        <div class="table-wrap">
+          <table><thead><tr><th>الوقت</th><th>الحدث</th><th>اللاعب</th><th>الفريق</th><th>الموقع</th><th>المصدر</th><th>الحالة</th><th></th></tr></thead>
+          <tbody>${evs.length ? evs.map(e => `<tr>
+            <td class="mono">${timeFmt(e.t)}</td><td>${EVENT_TYPES[e.type]?.name ?? e.type}</td>
+            <td>${state.players.find(p => p.id === e.playerId)?.name ?? '—'}</td>
+            <td>${e.team === 'B' ? 'الخصم' : 'فريقنا'}</td>
+            <td class="muted">${e.x != null ? fmt(e.x, 0) + 'م' : '—'}</td>
+            <td>${e.source === 'derived' ? '<span class="badge">مستخرج</span>' : '<span class="badge blue">يدوي</span>'}</td>
+            <td>${e.status === 'confirmed' ? '<span class="badge ok">مؤكد</span>' : e.status === 'rejected' ? '<span class="badge bad">مرفوض</span>' : '<span class="badge warn">مرشح</span>'}</td>
+            <td class="row">
+              ${e.status === 'candidate' ? `<button class="link" data-ok="${e.id}">تأكيد</button><button class="link" data-no="${e.id}" style="color:var(--red)">رفض</button>` : ''}
+              ${state.video ? `<button class="link" data-seek="${e.t}">مشاهدة</button>` : ''}
+              <button class="link" data-del="${e.id}" style="color:var(--red)">حذف</button>
+            </td></tr>`).join('') : '<tr><td colspan="8" class="muted">لا توجد أحداث</td></tr>'}</tbody></table>
+        </div>
+      </div>`;
+  },
+  mount(root) {
+    const v = $('#vid2', root);
+    if (v && state.video) {
+      v.src = URL.createObjectURL(state.video.blob);
+      v.addEventListener('timeupdate', () => {
+        $('#tNow2').textContent = timeFmt(v.currentTime);
+        if (document.activeElement?.id !== 'evTime') $('#evTime').value = v.currentTime.toFixed(1);
+      });
+    }
+    const add = async (type) => {
+      const t = v ? v.currentTime : Number($('#evTime').value) || 0;
+      const playerId = $('#evPlayer').value || null;
+      const team = $('#evTeam').value;
+      let x = null, y = null;
+      if (playerId && state.track) {
+        const pl = state.players.find(p => p.id === playerId);
+        if (pl?.trackId) {
+          let best = null, bd = Infinity;
+          for (const f of state.track.frames) { const d = Math.abs(f.t - t); if (d < bd) { bd = d; best = f; } }
+          const pos = best?.pos?.[pl.trackId];
+          if (pos) { x = pos[0]; y = pos[1]; }
+        }
+      }
+      await db.put('events', {
+        matchId: state.matchId, type, t: Math.round(t * 10) / 10, playerId, team,
+        x, y, source: 'manual', status: 'confirmed', createdAt: new Date().toISOString(),
+      });
+      toast(`${EVENT_TYPES[type].name} عند ${timeFmt(t)}`, 'ok', 1500);
+      await reload();
+    };
+    $$('[data-ev]', root).forEach(b => b.addEventListener('click', () => add(b.dataset.ev)));
+    $('#derive', root)?.addEventListener('click', async () => {
+      if (!state.track) { toast('لا يوجد تتبع لاستخراج أحداث منه', 'warn'); return; }
+      const cands = deriveEvents(state.track, state.match.pitch ?? { length: 105, width: 68 });
+      if (!cands.length) { toast('لم أستخرج مرشحين — التتبع أو الكرة غير كافيين', 'warn'); return; }
+      let n = 0;
+      for (const c of cands) {
+        const pl = state.players.find(p => p.trackId === c.playerId);
+        await db.put('events', {
+          matchId: state.matchId, type: c.type, t: Math.round(c.t * 10) / 10,
+          playerId: pl?.id ?? null, team: c.team, x: c.x, y: c.y,
+          source: 'derived', status: 'candidate', conf: c.conf, evidence: c.evidence,
+          createdAt: new Date().toISOString(),
+        });
+        n++;
+      }
+      toast(`أُضيف ${n} مرشحًا — راجعها وأكّد أو ارفض`, 'ok', 4000);
+      await reload();
+    });
+    $$('[data-ok]', root).forEach(b => b.addEventListener('click', async () => {
+      const e = await db.get('events', b.dataset.ok); await db.put('events', { ...e, status: 'confirmed' }); await reload();
+    }));
+    $$('[data-no]', root).forEach(b => b.addEventListener('click', async () => {
+      const e = await db.get('events', b.dataset.no); await db.put('events', { ...e, status: 'rejected' }); await reload();
+    }));
+    $$('[data-del]', root).forEach(b => b.addEventListener('click', async () => {
+      await db.del('events', b.dataset.del); await reload();
+    }));
+    $$('[data-seek]', root).forEach(b => b.addEventListener('click', () => { if (v) { v.currentTime = Number(b.dataset.seek); v.play(); } }));
+
+    async function reload() {
+      const { reloadEvents } = await import('./state.js');
+      await reloadEvents();
+      const r = await render.call(events);
+      $('#view').innerHTML = r;
+      events.mount($('#view'));
+    }
+  },
+};
