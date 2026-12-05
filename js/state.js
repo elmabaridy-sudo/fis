@@ -6,6 +6,7 @@ import { computePhysical, possessionTimeline, possessionShare } from './core/met
 import { shapeSeries, shapeSummary, averagePositions, estimateFormation, pressingMetrics, passingNetwork, superiority } from './core/tactical.js';
 import { buildHeatmap, occupancyStats, spatialEntropy } from './core/heatmap.js';
 import { summarise } from './events.js';
+import { phaseReport } from './core/phases.js';
 
 export const state = {
   user: null,
@@ -165,6 +166,7 @@ export function analystContext() {
     match: state.match, team: state.team, players: state.players,
     events: state.events, physical: state.physical, shape: state.formation,
     occupancy: state.occupancy, summary: state.summary, pressing: state.pressing,
+    phases: state.track ? phaseReport(state.track, state.match?.pitch ?? { length: 105, width: 68 }) : null,
     heat: state.heatCache['team'] ?? null, teamKey: 'A',
   };
 }
