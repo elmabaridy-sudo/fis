@@ -10,6 +10,7 @@ import { percentile, mean } from './core/math.js';
 import { EVENT_TYPES } from './events.js';
 
 const r1 = v => Math.round(v * 10) / 10;
+const mmss = t => { const m = Math.floor((t ?? 0) / 60), sec = Math.floor((t ?? 0) % 60); return `${m}:${String(sec).padStart(2, '0')}`; };
 
 // ---------- player rating ----------
 // Weights are explicit so a coach can see why a number came out where it did.
@@ -97,6 +98,7 @@ const INTENTS = [
   { id: 'opponent', words: ['الخصم', 'المنافس', 'الخصوم'] },
   { id: 'improve', words: ['تحسين', 'تطوير', 'تغييرات', 'تعديل', 'كيف'] },
   { id: 'setpiece', words: ['ثابتة', 'ركنيات', 'ركنية', 'حرة', 'جزاء'] },
+  { id: 'phases', words: ['مراحل', 'تحول', 'تحولات', 'حيازة', 'استحواذ', 'كرة ثانية', 'كرات ثانية'] },
   { id: 'summary', words: ['ملخص', 'تقرير', 'تقييم عام', 'المباراة'] },
 ];
 
@@ -112,6 +114,29 @@ export function answer(question, ctx) {
 const need = (msg, missing) => ({ text: msg, evidence: [], ok: false, missing });
 
 const ANSWERS = {
+  phases(ctx) {
+    const { phases: pr, match } = ctx;
+    if (!match) return need('اختر مباراة أولًا.', ['مباراة']);
+    if (!pr) return need('لا يوجد تتبع محفوظ لهذه المباراة، ومراحل اللعب تُحسب من التتبع فقط.', ['تتبع محفوظ', 'معايرة ملعب']);
+    if (!pr.phases.length) return need(`لم أستطع قراءة الحيازة من التتبع (تغطية ${pr.coverage}%). راجع معايرة الملعب وجودة تتبع الكرة.`, ['تتبع كرة أوضح']);
+    const ev = [];
+    let text = 'مراحل اللعب من التتبع:\n';
+    for (const p of pr.phases.slice(0, 8)) {
+      const team = p.team === 'A' ? 'فريقنا' : p.team === 'B' ? 'الخصم' : 'غير محدد';
+      text += `• ${mmss(p.start)} — ${team}، ${p.seconds} ث، الثلث ${({ defensive: 'الدفاعي', middle: 'الأوسط', final: 'الهجومي' })[p.third] ?? '—'}\n`;
+      ev.push({ label: team + ' من', value: mmss(p.start), t: p.start });
+    }
+    if (pr.transitionCount) {
+      text += `التحولات: ${pr.transitionCount} (فريقنا ${pr.wonByUs} · الخصم ${pr.wonByThem}).\n`;
+      for (const t of pr.transitions.slice(0, 6)) {
+        ev.push({ label: `تحول إلى ${t.to === 'A' ? 'فريقنا' : 'الخصم'}`, value: mmss(t.t), t: t.t });
+      }
+    }
+    if (pr.unconfirmedChanges) text += `${pr.unconfirmedChanges} تغيير ملكية لم يُحتسب تحولًا: الفريق لم يحتفظ بالكرة ثانيتين.\n`;
+    if (pr.secondBallCount) text += `كرات ثانية: ${pr.secondBallCount} (فريقنا ${pr.secondBallsWon}) — قراءة من التتبع وليست مبارزة هوائية مؤكدة.\n`;
+    return { text, evidence: ev, ok: true, caveat: `الحيازة محسوبة من الإطارات التي كانت فيها الكرة معروفة (${pr.coverage}%).` };
+  },
+
   summary(ctx) {
     const { match, summary, physical, shape } = ctx;
     if (!match) return need('اختر مباراة أولًا.', ['مباراة']);
@@ -295,4 +320,5 @@ export const SAMPLE_QUESTIONS = [
   'ما الفرق بين الشوطين؟',
   'من الأكثر نشاطًا بدنيًا؟',
   'كيف يمكن تحسين الخروج بالكرة؟',
+  'ما مراحل اللعب والتحولات؟',
 ];
