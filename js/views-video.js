@@ -30,8 +30,10 @@ export const video = {
       return `<h2>فيديو المباراة</h2>
         <div class="card" style="margin-top:10px">
           <p class="muted small">اختر ملف فيديو المباراة من جهازك. يُحفظ داخل قاعدة البيانات المحلية، ويُستورد مرة واحدة.</p>
-          <input type="file" id="vidFile" accept="video/*">
-          <p class="muted small" style="margin-top:8px">نصيحة: فيديو بزاوية ثابتة (كاميرا ثابتة أو حامل) يعطي أفضل معايرة وتتبع.</p>
+          <label class="btn" for="vidFile" style="display:inline-block">تحميل فيديو وتحليله</label>
+          <input type="file" id="vidFile" accept="video/*" style="display:none">
+          <p class="muted small" style="margin-top:8px">بعد الرفع بيبدأ الكشف التلقائي على أول 60 ثانية من غير أي خطوات زيادة.
+          نصيحة: فيديو بزاوية ثابتة (كاميرا ثابتة أو حامل) يعطي أفضل معايرة وتتبع.</p>
         </div>`;
     }
     const v = state.video;
@@ -162,7 +164,9 @@ export const video = {
         });
         await db.audit('محلل', 'استيراد فيديو', f.name);
         await loadMatch();
-        toast('تم حفظ الفيديو', 'ok');
+        toast('تم حفظ الفيديو — جارٍ بدء التحليل التلقائي', 'ok', 4000);
+        // No extra taps: land on the detection screen with the auto flag set.
+        location.hash = '#/detect?auto=1';
         location.reload();
       });
       return;
