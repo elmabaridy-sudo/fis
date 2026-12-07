@@ -151,3 +151,8 @@ canvas.pitch{width:100%;height:auto;border-radius:12px;display:block;background:
 .errbox{background:rgba(239,91,91,.08);border:1px solid #6b2626;border-radius:12px;padding:10px;font-size:12px}
 .split{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media(max-width:640px){.split{grid-template-columns:1fr}.view{padding:10px}.brand-text small{display:none}}
+
+/* Calibration: the next point to tap, and a canvas that a finger can drag on
+   without the page scrolling under it. */
+.badge.cur{color:var(--blue);border-color:#2f6fa8;background:rgba(74,168,255,.14);font-weight:700}
+.calib-wrap canvas{touch-action:none}
