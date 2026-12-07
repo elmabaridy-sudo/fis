@@ -14,6 +14,53 @@ const allow = async (perm, action) => {
   catch (e) { toast(e.message, 'warn', 7000); return false; }
 };
 
+// The pitch model in metres, as polylines, so the calibration screen can project
+// it back onto the frame. That projection is the only real proof that the four
+// tapped points are right: a low RMS only says the points fit each other.
+export function pitchModelPolylines(dims = { length: 105, width: 68 }) {
+  const L = dims.length, W = dims.width, cx = L / 2, cy = W / 2;
+  const segs = [];
+  const rect = (x0, y0, x1, y1) => segs.push([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]);
+  rect(0, 0, L, W);
+  segs.push([[cx, 0], [cx, W]]);
+  rect(0, cy - 20.16, 16.5, cy + 20.16);
+  rect(L - 16.5, cy - 20.16, L, cy + 20.16);
+  rect(0, cy - 9.16, 5.5, cy + 9.16);
+  rect(L - 5.5, cy - 9.16, L, cy + 9.16);
+  const circle = [];
+  for (let i = 0; i <= 48; i++) { const a = (i / 48) * Math.PI * 2; circle.push([cx + 9.15 * Math.cos(a), cy + 9.15 * Math.sin(a)]); }
+  segs.push(circle);
+  return segs;
+}
+
+// A check that can fail, unlike the residual of an exact four-point fit. It
+// rejects quads that are self-intersecting, squashed, or too small to be a pitch.
+export function quadSanity(pts, w, h) {
+  const area = Math.abs(pts.reduce((a, p, i) => {
+    const q = pts[(i + 1) % pts.length];
+    return a + (p.x * q.y - q.x * p.y);
+  }, 0)) / 2;
+  const minGap = Math.min(...pts.map((p, i) => {
+    const q = pts[(i + 1) % pts.length];
+    return Math.hypot(p.x - q.x, p.y - q.y);
+  }));
+  const crosses = (() => {
+    const seg = (a, b, c, d) => {
+      const d1 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+      const d2 = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x);
+      const d3 = (d.x - c.x) * (a.y - c.y) - (d.y - c.y) * (a.x - c.x);
+      const d4 = (d.x - c.x) * (b.y - c.y) - (d.y - c.y) * (b.x - c.x);
+      return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
+    };
+    return pts.length === 4 ? (seg(pts[0], pts[1], pts[2], pts[3]) || seg(pts[1], pts[2], pts[3], pts[0])) : false;
+  })();
+  const canvasArea = w * h;
+  if (crosses) return { ok: false, reason: 'الترتيب غلط: النقاط بتتقاطع. اضغط الأركان بالترتيب حوالين الملعب (مثلًا: أعلى يسار → أعلى يمين → أسفل يمين → أسفل يسار).' };
+  if (minGap < Math.sqrt(canvasArea) * 0.03) return { ok: false, reason: 'نقطتين قريبين جدًا من بعض — كل نقطة لازم تكون على ركن مختلف.' };
+  if (area < canvasArea * 0.02) return { ok: false, reason: 'المساحة بين النقاط صغيرة جدًا على الملعب اللي في الصورة — راجع النقاط.' };
+  return { ok: true, area };
+}
+
 const AN_W = 960;           // analysis canvas width (all image coords live here)
 let ctx = null, videoEl = null, canvasEl = null, running = false, cancelRun = false;
 let seeds = [];             // {id,label,team,playerId,x,y,kind}
@@ -52,7 +99,7 @@ export const video = {
         <button class="btn small ghost" id="frameBtn">التقاط الإطار الحالي</button>
         <button class="btn small ghost" id="playPause">تشغيل/إيقاف</button>
         <span class="spacer"></span>
-        <span class="muted small">${state.calib ? 'معايرة: ✓ خطأ ' + fmt(state.calib.rms, 2) + ' م' : 'لا معايرة'}</span>
+        <span class="muted small">${state.calib ? 'معايرة محفوظة ✓' : 'لا معايرة'}</span>
       </div>
 
       <div class="row" style="margin-top:12px;gap:6px">
@@ -65,13 +112,17 @@ export const video = {
         <div class="between"><h3>معايرة الملعب (هوموغرافي من 4 نقاط)</h3>
           <select id="preset" style="max-width:280px">${calibrationPresets(state.match.pitch).map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></div>
         <p class="muted small" style="margin-top:6px">اضغط «التقاط الإطار»، ثم انقر على النقاط الأربعة بالترتيب المذكور. تُحوَّل بعدها كل نقطة على الشاشة إلى إحداثيات بالأمتار.</p>
+        <p class="muted small" style="margin:6px 0">اضغط على الصورة عند كل نقطة بالترتيب. بعد وضع النقطة تقدر تسحبها بإصبعك، وعلامة الزوم في الركن بتوريك مكانها بالظبط.
+        ولو الكاميرا بتشوف نص الملعب بس، اختار «نصف الملعب» من القائمة — الأركان اللي مش ظاهرة في الصورة مينفعش تتحدد.</p>
         <div id="calibTargets" class="row" style="margin:8px 0"></div>
         <div class="calib-wrap"><canvas id="calibCanvas" width="${AN_W}" height="540"></canvas></div>
         <div class="row" style="margin-top:8px">
           <button class="btn small" id="saveCalib" disabled>حفظ المعايرة</button>
+          <button class="btn small ghost" id="undoCalib" disabled>تراجع عن آخر نقطة</button>
           <button class="btn small ghost" id="resetCalib">إعادة النقاط</button>
           <span class="muted small" id="calibMsg"></span>
         </div>
+        <p class="muted small" style="margin-top:6px" id="calibOverlayNote"></p>
       </div>
 
       <div id="panel-track" class="card" style="margin-top:10px;display:none">
@@ -194,27 +245,85 @@ export const video = {
       $('#calibTargets', root).innerHTML = presetPoints.map((p, i) =>
         `<span class="badge" data-t="${i}">${i + 1}. ${p.name}</span>`).join('');
       $('#saveCalib', root).disabled = true;
+      const undoBtn = $('#undoCalib', root); if (undoBtn) undoBtn.disabled = true;
       $('#calibMsg', root).textContent = '';
+      canvasEl._H = null;
+      const note = $('#calibOverlayNote', root); if (note) note.textContent = '';
+      const first = $('#calibTargets', root).querySelector('[data-t="0"]'); if (first) first.classList.add('cur');
       drawFrame();
     };
     $('#preset', root)?.addEventListener('change', refreshTargets);
     refreshTargets();
 
-    canvasEl.addEventListener('click', e => {
-      if (calibPts.length >= presetPoints.length) return;
-      const pt = canvasPoint(e.clientX, e.clientY, canvasEl.getBoundingClientRect(), canvasEl.width, canvasEl.height);
-      if (!pt) return;
-      calibPts.push(pt);
-      const badge = $(`[data-t="${calibPts.length - 1}"]`, root);
-      if (badge) { badge.classList.add('ok'); }
-      drawFrame();
-      if (calibPts.length === presetPoints.length) {
-        const H = homographyDLT(calibPts, presetPoints);
-        if (!H.ok) { $('#calibMsg', root).innerHTML = `<span style="color:var(--red)">${H.reason}</span>`; return; }
-        $('#calibMsg', root).innerHTML = `خطأ إعادة الإسقاط: <b>${fmt(H.rms, 2)} م</b> ${H.rms < 1 ? '— معايرة جيدة' : H.rms < 2.5 ? '— مقبولة' : '— ضعيفة، أعد النقر بدقة'}`;
-        $('#saveCalib', root).disabled = false;
-        canvasEl._H = H;
+    // Tapping places a point, and the same finger can drag it until it sits on
+    // the right spot. A loupe in the corner shows the pixels under the point, so
+    // a phone user can land on a line instead of next to it.
+    let dragIdx = -1;
+    const hitRadius = () => Math.max(16, canvasEl.width * 0.02);
+    const localPt = e => canvasPoint(e.clientX, e.clientY, canvasEl.getBoundingClientRect(), canvasEl.width, canvasEl.height);
+    const finishCalib = () => {
+      for (const b of $$('[data-t]', root)) b.classList.remove('cur');
+      const undo = $('#undoCalib', root); if (undo) undo.disabled = !calibPts.length;
+      const note = $('#calibOverlayNote', root);
+      if (calibPts.length < presetPoints.length) {
+        const next = $('#calibTargets', root).querySelector(`[data-t="${calibPts.length}"]`);
+        if (next) next.classList.add('cur');
+        canvasEl._H = null;
+        if (note) note.textContent = '';
+        return;
       }
+      const H = homographyDLT(calibPts, presetPoints);
+      if (!H.ok) {
+        $('#calibMsg', root).innerHTML = `<span style="color:var(--red)">${H.reason}</span>`;
+        canvasEl._H = null; return;
+      }
+      const quad = quadSanity(calibPts, canvasEl.width, canvasEl.height);
+      if (!quad.ok) {
+        $('#calibMsg', root).innerHTML = `<span style="color:var(--red)">${quad.reason}</span>`;
+        canvasEl._H = null; return;
+      }
+      // With exactly four points the homography passes through all of them, so the
+      // residual is zero whatever you tapped. Showing "0 m" as a quality score
+      // would be a number that cannot fail; the drawn pitch is the real check.
+      const msg = presetPoints.length === 4
+        ? 'النقاط الأربعة اتحسبت. <b>مفيش رقم دقة هنا</b> — أربع نقاط بتعدّي من نفسها دايماً. الدليل هو الخطوط البيضاء على الصورة: لازم تنطبق على خطوط الملعب.'
+        : `خطأ إعادة الإسقاط: <b>${fmt(H.rms, 2)} م</b> ${H.rms < 1 ? '— معايرة جيدة' : H.rms < 2.5 ? '— مقبولة' : '— ضعيفة، أعد النقر بدقة'}`;
+      $('#calibMsg', root).innerHTML = msg;
+      $('#saveCalib', root).disabled = false;
+      canvasEl._H = H;
+      if (note) note.textContent = 'الخطوط المرسومة على الصورة هي الملعب المحسوب من نقاطك. لو مش منطبقة على خطوط الملعب الحقيقية، اسحب النقاط لحد ما تنطبق — الخطأ بالأمتار لوحده مش دليل إن المعايرة صح.';
+    };
+    canvasEl.addEventListener('pointerdown', e => {
+      if ($('#panel-calib', root).style.display === 'none') return;
+      const pt = localPt(e);
+      if (!pt) return;
+      e.preventDefault();
+      const r = hitRadius();
+      let near = -1, nd = Infinity;
+      calibPts.forEach((p, i) => { const d = Math.hypot(p.x - pt.x, p.y - pt.y); if (d < nd) { nd = d; near = i; } });
+      if (near >= 0 && nd <= r * 1.8) dragIdx = near;
+      else if (calibPts.length < presetPoints.length) {
+        calibPts.push(pt); dragIdx = calibPts.length - 1;
+        const badge = $(`[data-t="${dragIdx}"]`, root); if (badge) badge.classList.add('ok');
+      } else return;
+      try { canvasEl.setPointerCapture(e.pointerId); } catch { /* older browsers */ }
+      drawFrame();
+    });
+    canvasEl.addEventListener('pointermove', e => {
+      if (dragIdx < 0) return;
+      const pt = localPt(e);
+      if (!pt) return;
+      e.preventDefault();
+      calibPts[dragIdx] = pt;
+      drawFrame();
+    });
+    const endDrag = () => { if (dragIdx < 0) return; dragIdx = -1; finishCalib(); drawFrame(); };
+    canvasEl.addEventListener('pointerup', endDrag);
+    canvasEl.addEventListener('pointercancel', endDrag);
+    $('#undoCalib', root)?.addEventListener('click', () => {
+      calibPts.pop();
+      $$('[data-t]', root).forEach((b, i) => b.classList.toggle('ok', i < calibPts.length));
+      finishCalib(); drawFrame();
     });
 
     $('#resetCalib', root)?.addEventListener('click', refreshTargets);
@@ -369,6 +478,55 @@ export const video = {
     }
 
     /* ---- helpers ---- */
+    // Project the pitch model through the inverse homography so it lands on the
+    // frame. If the markings line up, the calibration is right; if they float off
+    // the paint, the points are wrong no matter what the metre error says.
+    function drawPitchFit() {
+      const inv = invert3(canvasEl._H.H);
+      if (!inv) return;
+      const dims = state.match?.pitch || { length: 105, width: 68 };
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.lineWidth = 2;
+      ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 3;
+      for (const poly of pitchModelPolylines(dims)) {
+        ctx.beginPath();
+        let started = false;
+        for (const [px, py] of poly) {
+          const p = applyH(inv, { x: px, y: py });
+          if (!p || !isFinite(p.x) || !isFinite(p.y) || Math.abs(p.x) > 20000 || Math.abs(p.y) > 20000) { started = false; continue; }
+          if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Magnified view of the pixels under the point being dragged.
+    function drawLoupe() {
+      const p = calibPts[dragIdx];
+      if (!p) return;
+      const R = 72, Z = 4;
+      const cx = canvasEl.width - R - 16, cy = R + 16;
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
+      ctx.fillStyle = '#000'; ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+      try {
+        const sx = videoEl.videoWidth / canvasEl.width, sy = videoEl.videoHeight / canvasEl.height;
+        ctx.drawImage(videoEl,
+          (p.x - R / Z) * sx, (p.y - R / Z) * sy, ((R * 2) / Z) * sx, ((R * 2) / Z) * sy,
+          cx - R, cy - R, R * 2, R * 2);
+      } catch { /* frame not ready */ }
+      ctx.restore();
+      ctx.save();
+      ctx.strokeStyle = '#39d98a'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx - 12, cy); ctx.lineTo(cx + 12, cy); ctx.moveTo(cx, cy - 12); ctx.lineTo(cx, cy + 12); ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('نقطة ' + (dragIdx + 1) + ' — ' + (presetPoints[dragIdx]?.name ?? ''), cx, cy + R + 16);
+      ctx.restore();
+    }
+
     async function drawFrame() {
       if (!ctx) return;
       try { ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height); } catch { /* frame not ready */ }
@@ -380,6 +538,9 @@ export const video = {
         ctx.fillStyle = '#04120b'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(String(i + 1), p.x, p.y);
       });
+      // the pitch model projected through the calibration points
+      if (canvasEl._H?.ok) drawPitchFit();
+      if (dragIdx >= 0) drawLoupe();
       // keep the tracking panel's frame in sync so players can be tapped there
       const sc = $('#seedCanvas', root);
       if (sc) {
