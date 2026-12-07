@@ -314,7 +314,7 @@ function renderResult(root, d) {
   $('#dmExport', root)?.addEventListener('click', () => {
     const name = `fis-detection-${(state.match?.home ?? 'match')}-${Date.now()}.json`;
     download(name, JSON.stringify({
-      app: 'FIS', model: 'yolov8n (COCO)', modelUrl: MODEL_URL, match: state.matchId,
+      app: 'محلل الأداء', model: 'yolov8n (COCO)', modelUrl: MODEL_URL, match: state.matchId,
       video: d.video, params: d.params, stats: d.stats, frames: d.frames,
     }, null, 1), 'application/json');
   });
