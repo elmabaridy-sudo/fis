@@ -377,13 +377,13 @@ export const integrations = {
     return `
       <div class="between"><h2>منظومة الأدوات العالمية</h2><span class="muted small">${st.total} أداة مسجلة</span></div>
       <div class="grid g4" style="margin-top:10px">
-        ${kpi('فعّالة داخل FIS', st.active)}
+        ${kpi('فعّالة داخل محلل الأداء', st.active)}
         ${kpi('متاحة للاستخدام', st.available)}
         ${kpi('تحتاج مفتاح/اشتراك', st.needsCredential)}
         ${kpi('غير متاحة', st.unavailable)}
       </div>
       <div class="warnbox" style="margin-top:12px">
-        لا شيء هنا مُعلن كـ«متصل» إلا ما يعمل فعلاً داخل FIS (الوحدات الداخلية). بقية الأدوات مسجّلة بمصدرها وحالتها الحقيقية فقط.
+        لا شيء هنا مُعلن كـ«متصل» إلا ما يعمل فعلاً داخل محلل الأداء (الوحدات الداخلية). بقية الأدوات مسجّلة بمصدرها وحالتها الحقيقية فقط.
         لا نضع روابط توثيق لم نتحقق منها، ولا نُدّعي وجود API عام لمزود لا ينشره.
       </div>
       <div class="row" style="margin-top:10px">
@@ -463,7 +463,7 @@ export const settings = {
 
       <div class="card" style="margin-top:12px">
         <h3>عن التطبيق</h3>
-        <p class="muted small">FIS — نظام ذكاء كرة القدم. نسخة تعمل بالكامل على الجهاز، عربية RTL، بدون حسابات أو اشتراكات.
+        <p class="muted small">محلل الأداء — Performance Analyst. نسخة تعمل بالكامل على الجهاز، عربية RTL، بدون حسابات أو اشتراكات.
         الإصدار 1.0 · <span id="swState">—</span></p>
         <button class="btn small ghost" id="clearAll" style="color:var(--red)">مسح كل البيانات</button>
       </div>`;
