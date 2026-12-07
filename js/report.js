@@ -60,7 +60,7 @@ export function reportHTML(r) {
   }).join('');
 
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<title>تقرير FIS — ${esc(match?.home ?? '')} × ${esc(match?.away ?? '')}</title>
+<title>تقرير محلل الأداء — ${esc(match?.home ?? '')} × ${esc(match?.away ?? '')}</title>
 <style>
   body{font-family:"Segoe UI",Tahoma,sans-serif;background:#fff;color:#111;padding:24px;max-width:1000px;margin:auto;direction:rtl}
   h1{font-size:22px;margin:0 0 4px} h2{font-size:16px;margin:22px 0 8px;border-bottom:2px solid #0b6;padding-bottom:4px}
@@ -73,7 +73,7 @@ export function reportHTML(r) {
   .muted{color:#666;font-size:11px}
   @media print{body{padding:0} .noprint{display:none}}
 </style></head><body>
-<h1>FIS — تقرير تحليل المباراة</h1>
+<h1>محلل الأداء — تقرير تحليل المباراة</h1>
 <div class="meta">${esc(match?.home ?? '—')} × ${esc(match?.away ?? '—')} · ${date} · ${esc(match?.competition ?? '')} · ${esc(team?.name ?? '')}</div>
 <div class="grid">
   <div class="kpi"><span class="muted">أحداث مؤكدة</span><b>${summary?.total ?? 0}</b></div>
@@ -104,7 +104,7 @@ ${pressing?.ok ? `<p>الضغط: ${pressing.label} · استعادة في الث
 ${provenance?.candidatesNote ? esc(provenance.candidatesNote) + '. ' : ''}
 الأحداث المستخرجة آليًا لا تُحتسب قبل تأكيد المحلل.
 </div>
-<p class="muted">أُنشئ بواسطة FIS — ${new Date(r.generatedAt).toLocaleString('ar-EG')}</p>
+<p class="muted">أُنشئ بواسطة محلل الأداء — ${new Date(r.generatedAt).toLocaleString('ar-EG')}</p>
 </body></html>`;
 }
 
