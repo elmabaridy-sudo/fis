@@ -5,6 +5,7 @@
 // this phone's numbers, not an estimate from a datasheet.
 
 import { Detector, COCO } from './core/yolo.js';
+import { BallTracker } from './core/balltrack.js';
 
 export const MAX_CLIP_SECONDS = 60;
 export const MAX_FRAMES = 320;
@@ -65,17 +66,44 @@ export async function runDetection(opts) {
     await detector.load(p => onProgress?.({ phase: 'model', pct: p.pct, got: p.got, total: p.total }));
   }
 
+  // Ball: at 320px the ball is a handful of pixels and the measured hit rate is
+  // 0 of 12 frames; a 640 pass sees it but costs 440 ms. So the ball comes from
+  // a BallTracker instead: a small crop around where the ball should be, blown
+  // up to 320, and a whole-frame search that widens by itself when the ball
+  // leaves the crop. Its cost is added to each frame's ms, so the speed number
+  // stays the real number.
+  const ballTrack = opts.ballTrack !== false;
+  const tracker = ballTrack ? (opts.ballTracker ?? new BallTracker({ crop: opts.ballCrop ?? 128 })) : null;
+  let trackMs = 0, trackHits = 0, trackSteps = 0;
+
+  // A player does not move far between two frames, and the tracker carries each
+  // player forward from its own patch, so the person detection runs every Nth
+  // frame and the tracker fills the frames in between. Skipped frames are
+  // marked, and the person averages are taken over detection frames only.
+  const personEvery = Math.max(1, opts.personEvery ?? 2);
+
   const frames = [];
   const times = [];
   const t0 = performance.now();
-  let personsTotal = 0, maxPersons = 0, ballFrames = 0, zeroFrames = 0;
+  let personsTotal = 0, maxPersons = 0, ballFrames = 0, zeroFrames = 0, detFrames = 0;
 
   for (let i = 0; i < total; i++) {
     if (shouldStop?.()) break;
     const t = Math.min(end, start + i * step);
     await seekExact(video, t);
-    const r = await detector.detect(video);
-    times.push(r.ms);
+    const doPersons = i % personEvery === 0 || !detFrames;
+    const r = doPersons ? await detector.detect(video) : { boxes: [], ms: 0 };
+    let tracked = null;
+    let ballMs = 0;
+    if (tracker) {
+      if (!tracker.ready) await tracker.load();
+      const st = await tracker.step(video, t);
+      tracked = st.ball;
+      ballMs = st.ms;
+      trackMs += st.ms; trackSteps++;
+      if (tracked) trackHits++;
+    }
+    times.push(r.ms + ballMs);
 
     const boxes = r.boxes.map(b => ({
       c: b.cls === COCO.BALL ? 1 : 0,
@@ -83,13 +111,25 @@ export async function runDetection(opts) {
       x: Math.round(b.x), y: Math.round(b.y),
       w: Math.round(b.w), h: Math.round(b.h),
     }));
+    // The tracker only supplies the ball, and only when the person pass missed
+    // it, so its boxes can never become phantom players.
+    if (!boxes.some(b => b.c === 1) && tracked) {
+      boxes.push({
+        c: 1, s: Math.round(tracked.score * 100) / 100,
+        x: Math.round(tracked.x), y: Math.round(tracked.y), w: Math.round(tracked.w), h: Math.round(tracked.h),
+        tracked: 1,
+      });
+    }
     const persons = boxes.filter(b => b.c === 0).length;
     const balls = boxes.filter(b => b.c === 1).length;
-    personsTotal += persons;
-    maxPersons = Math.max(maxPersons, persons);
+    if (doPersons) {
+      detFrames++;
+      personsTotal += persons;
+      maxPersons = Math.max(maxPersons, persons);
+      if (!persons) zeroFrames++;
+    }
     if (balls) ballFrames++;
-    if (!persons) zeroFrames++;
-    frames.push({ t: Math.round(t * 100) / 100, ms: Math.round(r.ms), boxes });
+    frames.push({ t: Math.round(t * 100) / 100, ms: Math.round(r.ms + ballMs), boxes, det: doPersons ? 1 : 0 });
     onFrame?.({ frame: frames.at(-1), index: i, total });
     onProgress?.({ phase: 'frames', done: i + 1, total, pct: (i + 1) / total, ms: r.ms });
     if (i % 2 === 0) await new Promise(r => setTimeout(r, 0));
@@ -98,13 +138,15 @@ export async function runDetection(opts) {
   const elapsedMs = performance.now() - t0;
   const avgMs = times.length ? times.reduce((a, b) => a + b, 0) / times.length : 0;
   return {
-    params: { from: start, to: end, fps, size, clipLimited },
+    params: { from: start, to: end, fps, size, clipLimited, ballTrack, ballCrop: opts.ballCrop ?? 128 },
     video: { w: video.videoWidth, h: video.videoHeight },
     frames,
     stats: {
       frames: frames.length,
       personsTotal,
-      avgPersons: frames.length ? Math.round((personsTotal / frames.length) * 10) / 10 : 0,
+      avgPersons: detFrames ? Math.round((personsTotal / detFrames) * 10) / 10 : 0,
+      detFrames,
+      personEvery,
       maxPersons,
       ballFrames,
       zeroFrames,
@@ -118,6 +160,7 @@ export async function runDetection(opts) {
       modelSource: detector.source ?? 'unknown',
       threads: 1,
       size,
+      ballTrack: { on: ballTrack, crop: opts.ballCrop ?? 128, steps: trackSteps, hits: trackHits, avgMs: trackSteps ? Math.round(trackMs / trackSteps) : 0, stats: tracker ? tracker.stats : null },
       realtime: avgMs ? 1000 / avgMs >= fps : false,
     },
   };
