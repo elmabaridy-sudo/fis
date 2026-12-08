@@ -711,7 +711,7 @@ export const video = {
       ptRun = { stop: false };
       const total = Math.round(dur * fps);
       let vel = { x: 0, y: 0 }, prevExt = ext0, lostRun = 0, lost = 0, firstLost = null, conf = 0;
-      let unsure = 0, sinceGap = null, lastWasLost = false, reacq = 0;
+      let unsure = 0, sinceGap = null, lastWasLost = false, reacq = 0, pendingRefind = null;
       const steps = [];
       let prevFrame = { data: f0.rgba, width: f0.w, height: f0.h };
       const stopBtn = $('#ptStop', root); if (stopBtn) stopBtn.style.display = '';
@@ -731,6 +731,9 @@ export const video = {
           vel = { x: 0.6 * vel.x + 0.4 * dx, y: 0.6 * vel.y + 0.4 * dy };
           box = { ...r.box }; if (r.extent) prevExt = r.extent;
           lostRun = 0; conf++;
+          // A re-find only counts once the player stays found: one lucky frame
+          // around a team-mate in the same kit is not the identity coming back.
+          if (pendingRefind != null) { pendingRefind--; if (pendingRefind <= 0) { reacq++; pendingRefind = null; } }
           if (sinceGap == null && lostRun === 0 && lastWasLost) { sinceGap = 3; lastWasLost = false; }
           let thisUnsure = false;
           if (sinceGap != null && sinceGap > 0) { unsure++; thisUnsure = true; sinceGap--; if (sinceGap === 0) sinceGap = null; }
@@ -746,18 +749,20 @@ export const video = {
           const back = reacquire(mask, f.w, f.h, {
             refScore, prevExtent: prevExt,
             last: { x: box.x + box.w / 2, y: box.y + box.h / 2 },
-            // How far he could plausibly have moved while out of sight.
-            maxTravel: Math.max(box.w, box.h) * 1.2 * Math.max(1, lostRun),
+            // How far he could plausibly have moved while out of sight. The
+            // allowance stops growing after a few frames: a long absence is not
+            // a licence to reach a team-mate in the same kit across the frame.
+            maxTravel: Math.max(box.w, box.h) * 1.2 * Math.max(1, Math.min(3, lostRun)),
           });
           if (back) {
-            reacq++;
+            pendingRefind = 3;
             const nb = { x: Math.round(back.cx - box.w / 2), y: Math.round(back.cy - box.h / 2), w: box.w, h: box.h };
             box = nb; prevExt = { h: back.h, n: back.n };
             lostRun = 0; sinceGap = 3; lastWasLost = false; unsure++;
             steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: false, unsure: true, shift });
             drawBox(box, 'unsure');
           } else {
-            unsure++; lastWasLost = true;
+            pendingRefind = null; unsure++; lastWasLost = true;
             steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: true, shift });
             drawBox(box, 'lost');
             if (lostRun > 6) break;
@@ -1278,7 +1283,7 @@ export const events = {
     async function reload() {
       const { reloadEvents } = await import('./state.js');
       await reloadEvents();
-      const r = await render.call(events);
+      const r = await events.render();
       $('#view').innerHTML = r;
       events.mount($('#view'));
     }
