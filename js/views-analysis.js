@@ -4,7 +4,7 @@ import { state, heatFor, passingNet, superiorityMap, recompute } from './state.j
 import { $, $$, el, toast, fmt, km, timeFmt, empty, confBadge, kpi, download, bar } from './ui.js';
 import { drawPitch, pitchMapper, zones, thirdOf, channelOf } from './core/pitch.js';
 import { drawHeatmap, buildHeatmap, occupancyStats, spatialEntropy } from './core/heatmap.js';
-import { eventPoints, eventThirds } from './core/eventheat.js';
+import { eventPoints, eventThirds, passSegments } from './core/eventheat.js';
 import { BANDS } from './core/metrics.js';
 import { EVENT_TYPES } from './events.js';
 import { ratePlayer } from './analyst.js';
@@ -21,6 +21,27 @@ function requireTrack(msg = 'لا يوجد تتبع لهذه المباراة.')
 }
 
 /* ---------------- HEATMAPS ---------------- */
+const passWord = n => (n >= 3 && n <= 10 ? 'تمريرات' : 'تمريرة');
+
+function drawPassArrows(ctx, m, segments) {
+  ctx.save();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  for (const s of segments) {
+    const x1 = m.X(s.x1), y1 = m.Y(s.y1), x2 = m.X(s.x2), y2 = m.Y(s.y2);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    const ang = Math.atan2(y2 - y1, x2 - x1), h = 9;
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - h * Math.cos(ang - 0.4), y2 - h * Math.sin(ang - 0.4));
+    ctx.lineTo(x2 - h * Math.cos(ang + 0.4), y2 - h * Math.sin(ang + 0.4));
+    ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.arc(x1, y1, 2.5, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
 function skipText(skip) {
   const bits = [];
   if (skip.noPos) bits.push(`${skip.noPos} حدث من غير مكان على الملعب`);
@@ -88,6 +109,8 @@ export const heat = {
         }
         const g = buildHeatmap(points, { dims: dims(), cell: 2, sigma: 1.4 });
         drawHeatmap(c, g, m);
+        const ps = passSegments(state.events, { dims: dims() });
+        if (ps.segments.length) drawPassArrows(c, m, ps.segments);
         const th = eventThirds(points, dims());
         const missing = skip.noPos + skip.offPitch;
         $('#heatStats', root).innerHTML =
@@ -95,7 +118,7 @@ export const heat = {
           kpi('إجمالي الأوزان', Math.round((g.total ?? points.length) * 10) / 10) +
           kpi('الثلث الهجومي', th.att + '%') +
           kpi('أحداث من غير مكان', missing);
-        note.innerHTML = `المصدر: مكان كل حدث سجّلته بنقرة على الفيديو (${points.length} من ${total} حدث). الأحداث لحظات، فالكثافة هنا معناها «فين بتحصل الأحداث»، مش زمن احتلال زي التتبع المستمر. الأوزان: هدف ×3، تسديدة/تسديدة على المرمى/تمريرة مفتاحية/ركلة جزاء/تصدٍّ ×2، ركنية/عرضية/ركلة حرة ×1.5، غير كده ×1. ${skipText(skip)}`;
+        note.innerHTML = `المصدر: مكان كل حدث سجّلته بنقرة على الفيديو (${points.length} من ${total} حدث). الأحداث لحظات، فالكثافة هنا معناها «فين بتحصل الأحداث»، مش زمن احتلال زي التتبع المستمر. الأوزان: هدف ×3، تسديدة/تسديدة على المرمى/تمريرة مفتاحية/ركلة جزاء/تصدٍّ ×2، ركنية/عرضية/ركلة حرة ×1.5، غير كده ×1.${ps.segments.length ? ` الأسهم البيضا = ${ps.segments.length} ${passWord(ps.segments.length)} ليها بداية ونهاية (متوسط ${Math.round((ps.segments.reduce((a, x) => a + x.length, 0) / ps.segments.length) * 10) / 10} م).` : ''}${ps.skip.noEnd ? ` ${ps.skip.noEnd} ${passWord(ps.skip.noEnd)} من غير مكان وصول فمش مرسوم ليها مسار.` : ''} ${skipText(skip)}`;
         $('#zoneTable', root).innerHTML = `<table><thead><tr><th>المنطقة</th><th>نسبة الأحداث</th></tr></thead><tbody>
           <tr><td>الثلث الدفاعي</td><td>${th.def}%</td></tr>
           <tr><td>الثلث الأوسط</td><td>${th.mid}%</td></tr>
