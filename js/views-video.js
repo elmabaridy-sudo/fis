@@ -1,7 +1,7 @@
 // Video workspace: import, pitch calibration, tracking, overlay preview.
 import * as db from './db.js';
 import { state, loadMatch, recompute } from './state.js';
-import { $, $$, el, toast, modal, fmt, timeFmt, bytes, empty, confBadge, download } from './ui.js';
+import { $, $$, el, toast, modal, fmt, timeFmt, bytes, empty, confBadge, download, matchTitle } from './ui.js';
 import { require as requirePerm } from './access.js';
 import { exportClip, clipSupported } from './clip.js';
 import { homographyDLT, invert3, applyH } from './core/math.js';
@@ -89,7 +89,7 @@ export const video = {
     }
     const v = state.video;
     return `
-      <div class="between"><h2>تحليل الفيديو — ${state.match.home} × ${state.match.away}</h2>
+      <div class="between"><h2>تحليل الفيديو — ${matchTitle(state.match, state.video?.name || 'تحليل فيديو')}</h2>
         <div class="row"><span class="badge">${v.name}</span><span class="badge">${bytes(v.size)}</span>
         <button class="link" id="delVid">حذف الفيديو</button></div></div>
 
