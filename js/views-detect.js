@@ -4,7 +4,7 @@
 // الحقيقي، الشاشة تقول كده صريح بدل ما تدّعي إنها سريعة.
 import * as db from './db.js';
 import { state, loadMatch } from './state.js';
-import { $, toast, empty, fmt, timeFmt, bytes, kpi, download } from './ui.js';
+import { $, toast, empty, fmt, timeFmt, bytes, kpi, download, matchTitle } from './ui.js';
 import { drawBoxes, COCO, MODEL_URL } from './core/yolo.js';
 import { runDetection, seekExact, MAX_CLIP_SECONDS, MAX_FRAMES } from './detect.js';
 import { seedsFromDetection, runAutoTrack, saveTrack, deriveAndSaveEvents } from './pipeline.js';
@@ -34,7 +34,7 @@ export const detect = {
 
     return `
       <div class="between"><h2>الكشف الذكي — اللاعبون والكرة من البكسل</h2>
-        <span class="badge">${state.match.home} × ${state.match.away}</span></div>
+        <span class="badge">${matchTitle(state.match)}</span></div>
 
       <div class="card" style="margin-top:10px">
         <p class="small">موديل <b>YOLOv8n</b> حقيقي (COCO) يشتغل جوه المتصفح على جهازك عن طريق onnxruntime-web
