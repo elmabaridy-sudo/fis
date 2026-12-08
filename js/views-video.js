@@ -732,6 +732,11 @@ export const video = {
       const dur = Math.max(2, Math.min(20, Number($('#ptDur', root)?.value) || 6));
       const t0 = videoEl.currentTime;
       const f0 = await frameRGBA(t0);
+      // The tap arrives in the video's own pixels; the frame the tracker works on
+      // may be a different size (the capture canvas is bigger), so scale it here.
+      // Without this the box sits at two-thirds of the real position.
+      const vw0 = videoEl.videoWidth || f0.w, vh0 = videoEl.videoHeight || f0.h;
+      px = px * (f0.w / vw0); py = py * (f0.h / vh0);
       const boxH = Math.max(8, Math.round(f0.h * 0.08));
       const boxW = Math.max(4, Math.round(boxH * 0.5));
       let box = { x: Math.round(px - boxW / 2), y: Math.round(py - boxH / 2), w: boxW, h: boxH };
@@ -853,7 +858,7 @@ export const video = {
     videoEl?.addEventListener('pointerdown', (e) => {
       if (ptRun || !canvasEl || !canvasEl.width) return;
       const pt = videoPoint(e.clientX, e.clientY, videoEl.getBoundingClientRect(),
-        videoEl.videoWidth, videoEl.videoHeight, canvasEl.width, canvasEl.height);
+        videoEl.videoWidth, videoEl.videoHeight, videoEl.videoWidth, videoEl.videoHeight);
       if (!pt) { ptStatus('النقرة كانت بره صورة الفيديو.', 'bad'); return; }
       pickAndTrack(pt.x, pt.y).catch(err => { ptStatus('التتبع اتوقف: ' + err.message, 'bad'); ptRun = null; });
     });
