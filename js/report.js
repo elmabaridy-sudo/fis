@@ -86,7 +86,7 @@ export function reportHTML(r) {
   }).join('');
 
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<title>تقرير محلل الأداء — ${esc(match?.home ?? '')} × ${esc(match?.away ?? '')}</title>
+<title>تقرير محلل الأداء — ${esc(matchLabel(match))}</title>
 <style>
   body{font-family:"Segoe UI",Tahoma,sans-serif;background:#fff;color:#111;padding:24px;max-width:1000px;margin:auto;direction:rtl}
   h1{font-size:22px;margin:0 0 4px} h2{font-size:16px;margin:22px 0 8px;border-bottom:2px solid #0b6;padding-bottom:4px}
@@ -100,7 +100,7 @@ export function reportHTML(r) {
   @media print{body{padding:0} .noprint{display:none}}
 </style></head><body>
 <h1>محلل الأداء — تقرير تحليل المباراة</h1>
-<div class="meta">${esc(match?.home ?? '—')} × ${esc(match?.away ?? '—')} · ${date} · ${esc(match?.competition ?? '')} · ${esc(team?.name ?? '')}</div>
+<div class="meta">${esc(matchLabel(match))} · ${date} · ${esc(match?.competition ?? '')} · ${esc(team?.name ?? '')}</div>
 <div class="grid">
   <div class="kpi"><span class="muted">أحداث مؤكدة</span><b>${summary?.total ?? 0}</b></div>
   <div class="kpi"><span class="muted">دقة التمرير</span><b>${pct(summary?.passAccuracy)}</b></div>
@@ -195,6 +195,14 @@ export function timeFmt(t) {
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// Same rule as the app screen: the two team names when both exist, otherwise
+// the match's own name. Never the word "undefined" in a report header.
+const matchLabel = m => {
+  const h = (m?.home ?? '').trim(), a = (m?.away ?? '').trim();
+  if (h && a) return `${h} × ${a}`;
+  return (m?.name ?? '').trim() || 'مباراة';
+};
 const csvCell = v => {
   const s = String(v ?? '');
   return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
@@ -209,7 +217,7 @@ export function workbookSheets(r) {
   const { match, team, rows, events, summary, physical, shape, occupancy, pressing, calib, provenance, phases } = r;
   const info = [
     ['البند', 'القيمة'],
-    ['المباراة', `${match?.home ?? '—'} × ${match?.away ?? '—'}`],
+    ['المباراة', matchLabel(match)],
     ['الفريق', team?.name ?? '—'],
     ['التاريخ', match?.date ? new Date(match.date).toISOString().slice(0, 10) : '—'],
     ['بُني التقرير', new Date(r.generatedAt).toISOString()],
@@ -276,7 +284,7 @@ export function deckSlides(r) {
   const { match, team, rows, events, summary, physical, shape, occupancy, calib, phases } = r;
   const slides = [];
   slides.push({
-    title: `تقرير ${match?.home ?? ''} × ${match?.away ?? ''}`,
+    title: `تقرير ${matchLabel(match)}`,
     bullets: [
       team?.name ? `الفريق: ${team.name}` : null,
       match?.date ? `التاريخ: ${new Date(match.date).toLocaleDateString('ar-EG')}` : null,
