@@ -104,7 +104,8 @@ export function recompute() {
   for (const f of state.track.frames) {
     for (const id of teamIds) {
       const p = f.pos?.[id];
-      if (p && p[2] > 0.15) pts.push({ x: p[0], y: p[1], w: 1 });
+      // Same rule as the heat screen: only confident positions are evidence.
+    if (p && p[2] > 0.5) pts.push({ x: p[0], y: p[1], w: 1 });
     }
   }
   if (pts.length) {
@@ -144,7 +145,8 @@ export function heatFor(trackId, dims) {
   const pts = [];
   for (const f of state.track?.frames ?? []) {
     const p = f.pos?.[trackId];
-    if (p && p[2] > 0.15) pts.push({ x: p[0], y: p[1], w: 1 });
+    // Same rule as the heat screen: only confident positions are evidence.
+    if (p && p[2] > 0.5) pts.push({ x: p[0], y: p[1], w: 1 });
   }
   if (!pts.length) return null;
   const g = buildHeatmap(pts, { dims: dims ?? state.match?.pitch ?? { length: 105, width: 68 }, cell: 2, sigma: 1.4 });
