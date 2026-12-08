@@ -14,7 +14,22 @@ import { deriveEvents, EVENT_TYPES } from './events.js';
 import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire } from './core/playertrack.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
 import { shotXg, xgNote, xgTotal, SHOT_TYPES } from './core/xg.js';
-import { fitRect } from './core/overlayfit.js';
+
+// Where the video's picture actually is inside its element.
+// The <video> element keeps the file's aspect ratio, but its box is whatever CSS
+// gives it (100% width, capped height), so the browser letterboxes the picture
+// inside the box. An overlay canvas stretched over the whole box then draws
+// every box and trail beside the player on wide screens and in fullscreen.
+// fitRect returns the picture's rectangle inside the element, in element pixels.
+export function fitRect(rect, videoW, videoH) {
+  const w = Math.max(1, Number(rect?.width) || 0);
+  const h = Math.max(1, Number(rect?.height) || 0);
+  const vw = Number(videoW) || 0, vh = Number(videoH) || 0;
+  if (!vw || !vh) return { left: 0, top: 0, width: w, height: h, scale: 1 };
+  const scale = Math.min(w / vw, h / vh);
+  const width = vw * scale, height = vh * scale;
+  return { left: (w - width) / 2, top: (h - height) / 2, width, height, scale };
+}
 
 // Put the overlay canvas exactly over the video's picture, not over its box.
 // The element is 100% wide with a capped height, so the browser letterboxes the
