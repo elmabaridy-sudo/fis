@@ -3,7 +3,8 @@ import * as db from './db.js';
 import { state, heatFor, passingNet, superiorityMap, recompute } from './state.js';
 import { $, $$, el, toast, fmt, km, timeFmt, empty, confBadge, kpi, download, bar } from './ui.js';
 import { drawPitch, pitchMapper, zones, thirdOf, channelOf } from './core/pitch.js';
-import { drawHeatmap, occupancyStats, spatialEntropy } from './core/heatmap.js';
+import { drawHeatmap, buildHeatmap, occupancyStats, spatialEntropy } from './core/heatmap.js';
+import { eventPoints, eventThirds } from './core/eventheat.js';
 import { BANDS } from './core/metrics.js';
 import { EVENT_TYPES } from './events.js';
 import { ratePlayer } from './analyst.js';
@@ -20,13 +21,32 @@ function requireTrack(msg = 'لا يوجد تتبع لهذه المباراة.')
 }
 
 /* ---------------- HEATMAPS ---------------- */
+function skipText(skip) {
+  const bits = [];
+  if (skip.noPos) bits.push(`${skip.noPos} حدث من غير مكان على الملعب`);
+  if (skip.offPitch) bits.push(`${skip.offPitch} نقطة برّه حدود الملعب`);
+  if (skip.rejected) bits.push(`${skip.rejected} حدث مرفوض`);
+  if (skip.noHalfBreak) bits.push(`${skip.noHalfBreak} حدث مش هنقدر نحسبه لشوط معيّن (وقت نهاية الشوط الأول مش متسجّل)`);
+  if (skip.half) bits.push(`${skip.half} حدث في الشوط التاني`);
+  return bits.length ? 'اتساب برّه: ' + bits.join('، ') + '.' : '';
+}
+
 export const heat = {
   title: 'الخرائط الحرارية',
   async render() {
-    if (!state.track) return requireTrack();
-    const sel = state._heatSel ?? 'team';
+    const hasTrack = !!(state.track?.frames?.length);
+    const placed = eventPoints(state.events, { dims: dims() }).points.length;
+    if (!hasTrack && !placed) {
+      return empty('مفيش خرايط لسه: مفيش تتبع آلي، ومفيش أحداث مسجّلة بمكان على الملعب. سجّل حدث وانت بتضغط على مكانه في الفيديو، والخريطة هتتكوّن منه.',
+        '<button class="btn" data-go="video">تحليل الفيديو</button>');
+    }
+    let sel = state._heatSel ?? (hasTrack ? 'team' : 'events');
+    if (sel !== 'events' && !hasTrack) sel = 'events';
     const half = state._heatHalf ?? 'all';
-    const opts = [{ id: 'team', label: 'الفريق (فريقنا)' }, ...trackPlayers().map(p => ({ id: p.id, label: `${p.label} — ${p.team === 'A' ? 'فريقنا' : 'الخصم'}` }))];
+    const opts = [
+      { id: 'events', label: `مواقع الأحداث المسجّلة (${placed})` },
+      ...(hasTrack ? [{ id: 'team', label: 'الفريق (فريقنا)' }, ...trackPlayers().map(p => ({ id: p.id, label: `${p.label} — ${p.team === 'A' ? 'فريقنا' : 'الخصم'}` }))] : []),
+    ];
     return `
       <div class="between"><h2>الخرائط الحرارية واحتلال المساحات</h2>
         <div class="row">
@@ -39,10 +59,11 @@ export const heat = {
         </div></div>
       <div class="card" style="margin-top:10px">
         <canvas id="heatCanvas" class="pitch" width="1050" height="680"></canvas>
+        <div id="heatNote" class="muted" style="margin-top:8px;line-height:1.7"></div>
       </div>
       <div id="heatStats" class="grid g4" style="margin-top:10px"></div>
       <div class="card" style="margin-top:10px">
-        <h3>توزيع الوقت على مناطق الملعب</h3>
+        <h3 id="zoneTitle">توزيع الوقت على مناطق الملعب</h3>
         <div id="zoneTable" class="table-wrap"></div>
       </div>`;
   },
@@ -54,6 +75,37 @@ export const heat = {
       const c = cv.getContext('2d');
       drawPitch(c, cv.width, cv.height, dims(), { showGrid: true, gridCell: 10 });
       const m = pitchMapper(cv.width, cv.height, dims());
+      const note = $('#heatNote', root);
+
+      if (sel === 'events') {
+        const { points, skip, total } = eventPoints(state.events, { half, halfBreak: state.match?.halfBreak, dims: dims() });
+        $('#zoneTitle').textContent = 'توزيع الأحداث على مناطق الملعب';
+        if (!points.length) {
+          note.innerHTML = `مفيش أحداث بمكان على الملعب في الفترة دي (${total} حدث مسجّل). ${skipText(skip)}`;
+          $('#heatStats', root).innerHTML = '';
+          $('#zoneTable', root).innerHTML = '';
+          return;
+        }
+        const g = buildHeatmap(points, { dims: dims(), cell: 2, sigma: 1.4 });
+        drawHeatmap(c, g, m);
+        const th = eventThirds(points, dims());
+        const missing = skip.noPos + skip.offPitch;
+        $('#heatStats', root).innerHTML =
+          kpi('أحداث على الملعب', points.length) +
+          kpi('إجمالي الأوزان', Math.round((g.total ?? points.length) * 10) / 10) +
+          kpi('الثلث الهجومي', th.att + '%') +
+          kpi('أحداث من غير مكان', missing);
+        note.innerHTML = `المصدر: مكان كل حدث سجّلته بنقرة على الفيديو (${points.length} من ${total} حدث). الأحداث لحظات، فالكثافة هنا معناها «فين بتحصل الأحداث»، مش زمن احتلال زي التتبع المستمر. الأوزان: هدف ×3، تسديدة/تسديدة على المرمى/تمريرة مفتاحية/ركلة جزاء/تصدٍّ ×2، ركنية/عرضية/ركلة حرة ×1.5، غير كده ×1. ${skipText(skip)}`;
+        $('#zoneTable', root).innerHTML = `<table><thead><tr><th>المنطقة</th><th>نسبة الأحداث</th></tr></thead><tbody>
+          <tr><td>الثلث الدفاعي</td><td>${th.def}%</td></tr>
+          <tr><td>الثلث الأوسط</td><td>${th.mid}%</td></tr>
+          <tr><td>الثلث الهجومي</td><td>${th.att}%</td></tr>
+        </tbody></table>`;
+        return;
+      }
+
+      $('#zoneTitle').textContent = 'توزيع الوقت على مناطق الملعب';
+      note.innerHTML = 'المصدر: التتبع الآلي للإطارات. الخريطة دي زمن احتلال فعلي.';
       const frames = (state.track.frames ?? []).filter(f => {
         if (half === 'all') return true;
         const hb = state.match?.halfBreak;
@@ -66,8 +118,7 @@ export const heat = {
         const p = f.pos?.[id];
         if (p && p[2] > 0.15) pts.push({ x: p[0], y: p[1], w: 1 });
       }
-      if (!pts.length) { toast('لا توجد نقاط في هذه الفترة', 'warn'); return; }
-      const g = state.heatCache['__tmp'] ?? null;
+      if (!pts.length) { note.innerHTML = 'لا توجد نقاط في هذه الفترة.'; toast('لا توجد نقاط في هذه الفترة', 'warn'); return; }
       const grid = buildGridFrom(pts);
       drawHeatmap(c, grid, m);
       const st = occupancyStats(grid, dims());
@@ -82,8 +133,8 @@ export const heat = {
         ${st.channels.map((v, i) => `<tr><td>القناة ${i + 1} ${['(يسار)', '(عمق أيسر)', '(وسط)', '(عمق أيمن)', '(يمين)'][i]}</td><td>${v}%</td></tr>`).join('')}
       </tbody></table>`;
     };
-    $('#heatSel', root)?.addEventListener('change', paint);
-    $('#heatHalf', root)?.addEventListener('change', paint);
+    $('#heatSel', root)?.addEventListener('change', e => { state._heatSel = e.target.value; paint(); });
+    $('#heatHalf', root)?.addEventListener('change', e => { state._heatHalf = e.target.value; paint(); });
     paint();
   },
 };
