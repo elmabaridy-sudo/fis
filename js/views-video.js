@@ -31,6 +31,20 @@ export function fitRect(rect, videoW, videoH) {
   return { left: (w - width) / 2, top: (h - height) / 2, width, height, scale };
 }
 
+// Maps a tap on the video element to a point on the frame's canvas.
+// The tap is measured against the picture, not the element: when the element is
+// a different shape from the file the browser letterboxes the picture, and a tap
+// on the player would otherwise land outside the frame (tracking then reports
+// "no shirt colour under the tap" and nothing can be tracked).
+export function videoPoint(clientX, clientY, rect, videoW, videoH, canvasW, canvasH) {
+  const f = fitRect(rect, videoW, videoH);
+  if (!f.width || !f.height) return null;
+  const x = (clientX - rect.left - f.left) / f.width * canvasW;
+  const y = (clientY - rect.top - f.top) / f.height * canvasH;
+  if (!(x >= 0 && y >= 0 && x <= canvasW && y <= canvasH)) return null;
+  return { x, y };
+}
+
 // Put the overlay canvas exactly over the video's picture, not over its box.
 // The element is 100% wide with a capped height, so the browser letterboxes the
 // picture inside it; a canvas stretched over the whole element draws every box
@@ -834,10 +848,10 @@ export const video = {
     }
     videoEl?.addEventListener('pointerdown', (e) => {
       if (ptRun || !canvasEl || !canvasEl.width) return;
-      const r = videoEl.getBoundingClientRect();
-      const x = (e.clientX - r.left) / r.width * canvasEl.width;
-      const y = (e.clientY - r.top) / r.height * canvasEl.height;
-      pickAndTrack(x, y).catch(err => { ptStatus('التتبع اتوقف: ' + err.message, 'bad'); ptRun = null; });
+      const pt = videoPoint(e.clientX, e.clientY, videoEl.getBoundingClientRect(),
+        videoEl.videoWidth, videoEl.videoHeight, canvasEl.width, canvasEl.height);
+      if (!pt) { ptStatus('النقرة كانت بره صورة الفيديو.', 'bad'); return; }
+      pickAndTrack(pt.x, pt.y).catch(err => { ptStatus('التتبع اتوقف: ' + err.message, 'bad'); ptRun = null; });
     });
     $('#ptStop', root)?.addEventListener('click', () => { if (ptRun) ptRun.stop = true; });
 
