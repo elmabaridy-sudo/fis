@@ -13,6 +13,7 @@ import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
 import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire } from './core/playertrack.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
+import { shotXg, xgNote, xgTotal, SHOT_TYPES } from './core/xg.js';
 
 const allow = async (perm, action) => {
   try { await requirePerm(perm, action); return true; }
@@ -1058,6 +1059,17 @@ export const events = {
     if (!state.match) return empty('اختر مباراة أولًا.');
     const evs = state.events;
     const confirmed = evs.filter(e => e.status === 'confirmed');
+    // xG only from confirmed shots that carry a pitch position. Nothing else
+    // is counted, and the card below says how many were left out and why.
+    const shotsA = confirmed.filter(e => SHOT_TYPES.has(e.type) && e.team !== 'B');
+    const shotsB = confirmed.filter(e => SHOT_TYPES.has(e.type) && e.team === 'B');
+    const xgA = xgTotal(shotsA), xgB = xgTotal(shotsB);
+    const xgLeftOut = (shotsA.length - xgA.shots) + (shotsB.length - xgB.shots);
+    const xgCell = e => {
+      if (!SHOT_TYPES.has(e.type) || e.status !== 'confirmed') return '—';
+      const r = shotXg({ x: e.x, y: e.y });
+      return r ? fmt(r.p, 2) : '—';
+    };
     const cands = evs.filter(e => e.status === 'candidate');
     const groups = ['off', 'def', 'set', 'other'];
     return `
@@ -1090,14 +1102,26 @@ export const events = {
       </div>
 
       <div class="card" style="margin-top:12px">
+        <h3>الأهداف المتوقعة (xG)</h3>
+        ${(shotsA.length + shotsB.length) === 0 ? `<p class="muted small">xG بيتحسب من التسديدات المؤكدة اللي ليها مكان على الملعب. لسه مفيش ولا تسديدة مؤكدة بموقع.</p>` : ''}
+        <div class="row" style="gap:14px;flex-wrap:wrap">
+          <span>فريقنا: <b class="mono">${fmt(xgA.total, 2)}</b> <span class="muted small">(${xgA.shots} تسديدة)</span></span>
+          <span>الخصم: <b class="mono">${fmt(xgB.total, 2)}</b> <span class="muted small">(${xgB.shots} تسديدة)</span></span>
+        </div>
+        ${xgLeftOut ? `<p class="muted small" style="margin-top:6px">${xgLeftOut} تسديدة مش محسوبة في الـxG لأن مكانها على الملعب مش مسجّل — اضغط على مكانها في الفيديو وهي تتسجل.</p>` : ''}
+        <p class="muted small" style="margin-top:6px">${xgNote()}</p>
+      </div>
+
+      <div class="card" style="margin-top:12px">
         <h3>الأحداث (${evs.length})</h3>
         <div class="table-wrap">
-          <table><thead><tr><th>الوقت</th><th>الحدث</th><th>اللاعب</th><th>الفريق</th><th>الموقع</th><th>المصدر</th><th>الحالة</th><th></th></tr></thead>
+          <table><thead><tr><th>الوقت</th><th>الحدث</th><th>اللاعب</th><th>الفريق</th><th>الموقع</th><th>xG</th><th>المصدر</th><th>الحالة</th><th></th></tr></thead>
           <tbody>${evs.length ? evs.map(e => `<tr>
             <td class="mono">${timeFmt(e.t)}</td><td>${EVENT_TYPES[e.type]?.name ?? e.type}</td>
             <td>${state.players.find(p => p.id === e.playerId)?.name ?? '—'}</td>
             <td>${e.team === 'B' ? 'الخصم' : 'فريقنا'}</td>
             <td class="muted">${e.x != null ? fmt(e.x, 0) + 'م' : '—'}</td>
+            <td class="mono">${xgCell(e)}</td>
             <td>${e.source === 'derived' ? '<span class="badge">مستخرج</span>' : '<span class="badge blue">يدوي</span>'}</td>
             <td>${e.status === 'confirmed' ? '<span class="badge ok">مؤكد</span>' : e.status === 'rejected' ? '<span class="badge bad">مرفوض</span>' : '<span class="badge warn">مرشح</span>'}</td>
             <td class="row">
@@ -1105,7 +1129,7 @@ export const events = {
               ${state.video ? `<button class="link" data-seek="${e.t}">مشاهدة</button>` : ''}
               ${state.video ? `<button class="link" data-clip="${e.t}">كليب</button>` : ''}
               <button class="link" data-del="${e.id}" style="color:var(--red)">حذف</button>
-            </td></tr>`).join('') : '<tr><td colspan="8" class="muted">لا توجد أحداث</td></tr>'}</tbody></table>
+            </td></tr>`).join('') : '<tr><td colspan="9" class="muted">لا توجد أحداث</td></tr>'}</tbody></table>
         </div>
       </div>`;
   },
