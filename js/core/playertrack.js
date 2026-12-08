@@ -225,6 +225,39 @@ export function trackColorStep(rgba, w, h, prevBox, key, opts = {}) {
   };
 }
 
+import { applyH } from './math.js';
+
+/**
+ * Turn a tracked path into metres on the pitch.
+ *
+ * Each step is {x, y, w, h, lost, shift:{dx,dy}}. `shift` is how far the whole
+ * picture moved since the previous step (camera pan), so it is taken out
+ * before the feet position goes through the calibration homography: without
+ * that, a panning camera looks like a player running. Lost steps break the
+ * path instead of joining across the gap.
+ */
+export function trackMetres(steps, H, opts = {}) {
+  const { maxGap = 1 } = opts;
+  if (!H) return { metres: null, frames: 0, reason: 'no-calibration' };
+  let camX = 0, camY = 0, prev = null, metres = 0, frames = 0, gaps = 0, broken = false;
+  for (const st of steps) {
+    if (st.shift) { camX += st.shift.dx ?? 0; camY += st.shift.dy ?? 0; }
+    if (st.lost) { prev = null; broken = true; continue; }
+    const feet = applyH(H, { x: st.x + st.w / 2 - camX, y: st.y + st.h - camY });
+    if (!feet) { prev = null; broken = true; continue; }
+    // A gap counts as a break: the path resumes where the player was found
+    // again, and the distance across the lost stretch is not invented.
+    if (broken && frames > 0) { gaps++; broken = false; }
+    if (prev) {
+      const d = Math.hypot(feet.x - prev.x, feet.y - prev.y);
+      if (d <= maxGap * 30) metres += d;
+    }
+    prev = feet;
+    frames++;
+  }
+  return { metres, frames, gaps, reason: frames < 2 ? 'too-few-frames' : 'ok' };
+}
+
 /**
  * The identity gate. Colour says "a player in this kit", never "this player",
  * so a dense window of the right colour is not enough: the window must also
@@ -260,4 +293,4 @@ export function identityOk(prevBox, box, score, opts = {}) {
     if (ratio > 1.45 || ratio < 0.69) return { ok: false, reason: 'resized', jump, score, ratio };
   }
   return { ok: true, reason: 'held', jump, score };
-    }
+}
