@@ -1089,6 +1089,62 @@ import * as GT from '../js/core/groundtruth.js';
   ok('the on-screen line names the missing frames', /مفقودة 1/.test(BT.ballSummaryText(sum)));
 }
 
+/* ---------- finding the player again after he disappears ---------- */
+{
+  const W = 200, H = 120;
+  const grass = [40, 110, 45], shirt = [200, 40, 40];
+  const frame = (blobs) => {
+    const a = new Uint8Array(W * H * 4);
+    for (let p = 0; p < W * H; p++) { a[p * 4] = grass[0]; a[p * 4 + 1] = grass[1]; a[p * 4 + 2] = grass[2]; a[p * 4 + 3] = 255; }
+    for (const b of blobs) {
+      for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) {
+        const i = (y * W + x) * 4;
+        a[i] = shirt[0]; a[i + 1] = shirt[1]; a[i + 2] = shirt[2]; a[i + 3] = 255;
+      }
+    }
+    return a;
+  };
+  const f0 = frame([{ x: 20, y: 40, w: 20, h: 40 }]);
+  const key = PT.colorKey(f0, W, H, { x: 18, y: 38, w: 24, h: 44 });
+  ok('the shirt colour is read from the picked box', !!key && key.r > 150 && key.g < 90, JSON.stringify(key));
+  const mask0 = PT.colorMask(f0, W, H, key);
+  const box0 = { x: 18, y: 38, w: 24, h: 44 };
+  let n0 = 0;
+  for (let y = 38; y < 82; y++) for (let x = 18; x < 42; x++) if (mask0[y * W + x]) n0++;
+  const refScore = n0 / (24 * 44);
+  const ext0 = { h: 40, n: 800 };
+  const last = { x: 30, y: 60 };
+
+  // The player reappears 100 px away, same size: he must be found.
+  const far = frame([{ x: 120, y: 40, w: 20, h: 40 }]);
+  const found = PT.reacquire(PT.colorMask(far, W, H, key), W, H, { refScore, prevExtent: ext0, last });
+  ok('a player who reappears elsewhere is found again', !!found && Math.abs(found.cx - 130) < 2 && Math.abs(found.cy - 60) < 2, JSON.stringify(found));
+  ok('the re-found blob keeps his density', !!found && found.density > 0.9);
+
+  // He does not reappear at all: nothing is invented.
+  ok('an empty frame re-finds nobody', PT.reacquire(PT.colorMask(frame([]), W, H, key), W, H, { refScore, prevExtent: ext0, last }) === null);
+
+  // A team-mate of the same kit standing nearer: twice the height on screen.
+  const near = frame([{ x: 120, y: 20, w: 20, h: 80 }]);
+  ok('a same-kit blob at a different depth is refused', PT.reacquire(PT.colorMask(near, W, H, key), W, H, { refScore, prevExtent: ext0, last }) === null);
+
+  // A sliver of the colour is not a player.
+  const sliver = frame([{ x: 150, y: 60, w: 3, h: 3 }]);
+  ok('a few pixels of colour are not a player', PT.reacquire(PT.colorMask(sliver, W, H, key), W, H, { refScore, prevExtent: ext0, last }) === null);
+
+  // Two candidates of the right size: the nearer to where he was wins.
+  const two = frame([{ x: 30, y: 40, w: 20, h: 40 }, { x: 150, y: 40, w: 20, h: 40 }]);
+  const pick = PT.reacquire(PT.colorMask(two, W, H, key), W, H, { refScore, prevExtent: ext0, last });
+  ok('the nearest valid candidate is the one taken', !!pick && pick.cx < 100, JSON.stringify(pick && { cx: pick.cx }));
+
+  // A team-mate of the same kit far across the pitch is not the same player.
+  const far2 = frame([{ x: 170, y: 40, w: 20, h: 40 }]);
+  ok('a candidate beyond the plausible travel distance is refused',
+    PT.reacquire(PT.colorMask(far2, W, H, key), W, H, { refScore, prevExtent: ext0, last, maxTravel: 60 }) === null);
+  ok('the same candidate is accepted once the gap allows that distance',
+    !!PT.reacquire(PT.colorMask(far2, W, H, key), W, H, { refScore, prevExtent: ext0, last, maxTravel: 400 }));
+}
+
 /* ---------- the measurement harness guards against a fake zero ---------- */
 {
   const G = await import('./harness/guard.mjs');
