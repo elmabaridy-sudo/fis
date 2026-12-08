@@ -8,6 +8,8 @@ import { homographyDLT, invert3, applyH } from './core/math.js';
 import { calibrationPresets, drawPitch, pitchMapper } from './core/pitch.js';
 import { Tracker, toGray, motionCandidates, assignTeams, kitSample } from './tracker.js';
 import { estimateMotion } from './core/cammotion.js';
+import { Detector } from './core/yolo.js';
+import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
 
 const allow = async (perm, action) => {
@@ -127,7 +129,7 @@ export const video = {
       </div>
 
       <div id="panel-track" class="card" style="margin-top:10px;display:none">
-        <h3>تتبع اللاعبين</h3>
+        <h3>تتبع اللاعبين <span class="badge" style="background:#3a2f00;color:#e0a800">تجريبي</span></h3>
         <p class="muted small">انقر على كل لاعب في الإطار لإضافة هوية تتبع. بعدها يحافظ المحرك على الهوية بين الإطارات.</p>
         <div class="calib-wrap" style="margin-top:8px"><canvas id="seedCanvas" width="${AN_W}" height="540"></canvas></div>
         <div class="row" style="margin-top:6px;gap:10px">
@@ -155,6 +157,11 @@ export const video = {
           <span class="muted small" id="progTxt"></span>
         </div>
         <p class="muted small" id="camLine" style="margin-top:6px"></p>
+        <div class="row" style="margin-top:8px">
+          <button class="btn small ghost" id="qcheck">فحص جودة الفيديو</button>
+          <span class="badge" id="qBadge" style="display:none"></span>
+        </div>
+        <p class="muted small" id="qLine" style="margin-top:6px">فحص الجودة بيمشي على ١٢ إطار من المقطع ويقول الكشف شاف إيه فعلًا — تغطية، مش دقة.</p>
         ${state.calib ? '' : '<p class="warnbox" style="margin-top:8px">التتبع يحتاج معايرة أولًا لتحويل المواضع إلى أمتار.</p>'}
         ${state.track ? `<p class="okbox" style="margin-top:8px">يوجد تتبع محفوظ: ${state.track.frames.length} إطار · ${state.track.players.length} هوية · ${timeFmt(state.track.frames.at(-1)?.t ?? 0)}</p>` : ''}
       </div>
@@ -470,6 +477,41 @@ export const video = {
       await runTracking({ fps, from, to, total, root });
     });
     $('#stopTrack', root)?.addEventListener('click', () => { cancelRun = true; });
+
+    // Coverage check: run the real detector on spread frames and report what it
+    // found. It says nothing about positional accuracy - that needs labelled
+    // ground truth - and the wording on screen keeps that distinction.
+    $('#qcheck', root)?.addEventListener('click', async () => {
+      const line = $('#qLine', root), btn = $('#qcheck', root);
+      if (!line || !btn) return;
+      btn.disabled = true;
+      line.textContent = 'بيحمّل الموديل ويفحص ١٢ إطار… (أول مرة بينزّل الموديل مرة واحدة)';
+      try {
+        const det = new Detector({ size: 640 });
+        await det.load(p => { line.textContent = `بيحمّل الموديل… ${Math.round((p.pct ?? 0) * 100)}%`; });
+        const dur = await videoDuration(videoEl);
+        const n = 12, samples = [];
+        for (let i = 0; i < n; i++) {
+          const t = dur ? (dur * i) / n : 0;
+          await seek(videoEl, t);
+          const r = await det.detect(videoEl);
+          samples.push({ t, persons: r.boxes.filter(b => b.cls === 0).length, ball: r.boxes.some(b => b.cls === 32), ms: r.ms });
+          line.textContent = `بيفحص… ${i + 1} من ${n}`;
+        }
+        const q = qualityFromSamples(samples);
+        line.textContent = qualityText(q);
+        const badge = $('#qBadge', root);
+        if (badge) {
+          badge.style.display = '';
+          badge.textContent = q.verdict === 'good' ? 'مناسب' : q.verdict === 'partial' ? 'جزئي' : 'مش كفاية';
+        }
+        state.qcheck = q;
+      } catch (e) {
+        line.textContent = `فحص الجودة فشل: ${e.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
 
     /* ---- preview ---- */
     if (state.track) {
