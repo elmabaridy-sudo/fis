@@ -5,7 +5,7 @@
 // كل رقم هنا مقاس على الجهاز اللي شغّال، ولو أبطأ من اللحظي الشاشة بتقول كده.
 import * as db from './db.js';
 import { state } from './state.js';
-import { $, toast, empty, fmt, bytes, kpi } from './ui.js';
+import { $, toast, empty, fmt, bytes, kpi, matchTitle } from './ui.js';
 import { Detector, drawBoxes, COCO } from './core/yolo.js';
 
 let stream = null;
@@ -24,7 +24,7 @@ export const live = {
     if (!state.match) return empty('اختر مباراة أولًا عشان التحليل يتسجل عليها.', '<button class="btn" data-go="matches">المباريات</button>');
     return `
       <div class="between"><h2>الكاميرا المباشرة — تحليل لحظي</h2>
-        <span class="badge">${state.match.home} × ${state.match.away}</span></div>
+        <span class="badge">${matchTitle(state.match)}</span></div>
 
       <div class="card" style="margin-top:10px">
         <p class="small">الكاميرا بتفتح على جهازك والكشف بيشتغل على <b>إطارات متباعدة</b> (إطار كل ثانية افتراضيًا)
