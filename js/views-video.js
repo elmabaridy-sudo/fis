@@ -14,6 +14,28 @@ import { deriveEvents, EVENT_TYPES } from './events.js';
 import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire } from './core/playertrack.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
 import { shotXg, xgNote, xgTotal, SHOT_TYPES } from './core/xg.js';
+import { fitRect } from './core/overlayfit.js';
+
+// Put the overlay canvas exactly over the video's picture, not over its box.
+// The element is 100% wide with a capped height, so the browser letterboxes the
+// picture inside it; a canvas stretched over the whole element draws every box
+// and trail beside the player on wide screens and in fullscreen.
+function syncOverlay(root, videoEl) {
+  const ov = root.querySelector('#overlay');
+  if (!ov || !videoEl) return null;
+  const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
+  if (!vw || !vh) return null;
+  if (ov.width !== vw) ov.width = vw;
+  if (ov.height !== vh) ov.height = vh;
+  const r = videoEl.getBoundingClientRect();
+  const host = ov.parentElement ? ov.parentElement.getBoundingClientRect() : r;
+  const f = fitRect({ width: r.width, height: r.height }, vw, vh);
+  ov.style.left = (r.left - host.left + f.left) + 'px';
+  ov.style.top = (r.top - host.top + f.top) + 'px';
+  ov.style.width = f.width + 'px';
+  ov.style.height = f.height + 'px';
+  return ov;
+}
 
 const allow = async (perm, action) => {
   try { await requirePerm(perm, action); return true; }
@@ -215,8 +237,7 @@ export const video = {
         const dur = await videoDuration(videoEl);
         const h = Math.round(AN_W * videoEl.videoHeight / videoEl.videoWidth);
         canvasEl.height = h;
-        const ov = $('#overlay', root);
-        ov.width = videoEl.videoWidth; ov.height = videoEl.videoHeight;
+        syncOverlay(root, videoEl);
         if (!$('#trTo').value) {
           if (dur > 0) $('#trTo').value = Math.floor(dur);
           else toast('لم يتمكن المتصفح من قراءة مدة الفيديو — اكتب نهاية المقطع بالثواني قبل التتبع', 'warn', 6000);
@@ -691,7 +712,7 @@ export const video = {
       for (let y = box.y; y < box.y + box.h; y++) for (let x = box.x; x < box.x + box.w; x++) if (m0[y * f0.w + x]) c0++;
       const refScore = c0 / (box.w * box.h);
       const H = state.calib?.H ?? null;
-      const ov = $('#overlay', root);
+      const ov = syncOverlay(root, videoEl);
       const oc = ov?.getContext('2d');
       const kx = ov ? ov.width / f0.w : 1, ky = ov ? ov.height / f0.h : 1;
       // Green = held with a confident match, amber = the box is a guess (the
@@ -834,7 +855,7 @@ export const video = {
         const det = await ensureDetector();
         const t0 = videoEl.currentTime;
         const total = Math.max(1, Math.round(dur * fps));
-        const ov = $('#overlay', root);
+        const ov = syncOverlay(root, videoEl);
         const oc = ov?.getContext('2d');
         const kx = ov ? ov.width / canvasEl.width : 1, ky = ov ? ov.height / canvasEl.height : 1;
         const tileCv = document.createElement('canvas');
@@ -904,7 +925,7 @@ export const video = {
     $('#btStop', root)?.addEventListener('click', () => { if (btRun) btRun.stop = true; });
 
     function drawOverlay() {
-      const ov = $('#overlay', root);
+      const ov = syncOverlay(root, videoEl);
       if (!ov || !state.track || !state.calib) return;
       const c = ov.getContext('2d');
       c.clearRect(0, 0, ov.width, ov.height);
