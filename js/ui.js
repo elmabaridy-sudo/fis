@@ -54,6 +54,17 @@ export function modal({ title, body, actions = [], wide = false }) {
   return { close: () => back.remove(), box, content };
 }
 
+// What to call a match on screen: the two team names when both exist,
+// otherwise the match's own name, otherwise a neutral label. A screen must
+// never print "undefined" where a match title goes.
+export function matchTitle(m, fallback = 'مباراة') {
+  if (!m) return 'لا مباراة محددة';
+  const h = (m.home ?? '').trim(), a = (m.away ?? '').trim();
+  if (h && a) return `${h} × ${a}`;
+  const n = (m.name ?? '').trim();
+  return n || fallback;
+}
+
 export const fmt = (v, d = 1) => (v == null || Number.isNaN(v) ? '—' : (Math.round(v * 10 ** d) / 10 ** d).toLocaleString('en-US'));
 export const km = m => (m == null ? '—' : fmt(m / 1000, 2));
 export const timeFmt = t => {
