@@ -11,7 +11,7 @@ import { estimateMotion } from './core/cammotion.js';
 import { Detector } from './core/yolo.js';
 import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
-import { colorKey, colorMask, blobExtent, trackColorStep } from './core/playertrack.js';
+import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres } from './core/playertrack.js';
 
 const allow = async (perm, action) => {
   try { await requirePerm(perm, action); return true; }
@@ -686,34 +686,41 @@ export const video = {
       };
       ptRun = { stop: false };
       const total = Math.round(dur * fps);
-      let vel = { x: 0, y: 0 }, prevExt = ext0, lostRun = 0, lost = 0, firstLost = null, conf = 0, dist = 0, prevFeet = null;
+      let vel = { x: 0, y: 0 }, prevExt = ext0, lostRun = 0, lost = 0, firstLost = null, conf = 0;
+      const steps = [];
+      let prevFrame = { data: f0.rgba, width: f0.w, height: f0.h };
       const stopBtn = $('#ptStop', root); if (stopBtn) stopBtn.style.display = '';
       ptStatus(`بيتتبع… 0 من ${total} إطار`);
       for (let i = 1; i <= total; i++) {
         if (ptRun.stop || cancelRun) break;
         const f = await frameRGBA(t0 + i / fps);
+        // Camera pan moves every pixel, so it is measured and taken out before
+        // a tracked position is allowed to become a distance in metres.
+        const mv = estimateMotion(prevFrame, { data: f.rgba, width: f.w, height: f.h }, { maxShift: 48 });
+        const shift = mv?.ok ? { dx: mv.dx, dy: mv.dy } : null;
+        prevFrame = { data: f.rgba, width: f.w, height: f.h };
         const pred = { x: box.x + box.w / 2 + vel.x, y: box.y + box.h / 2 + vel.y };
         const r = trackColorStep(f.rgba, f.w, f.h, box, key, { pred, refScore, vel, prevExtent: prevExt });
         if (!r.lost) {
           const dx = r.cx - (box.x + box.w / 2), dy = r.cy - (box.y + box.h / 2);
           vel = { x: 0.6 * vel.x + 0.4 * dx, y: 0.6 * vel.y + 0.4 * dy };
-          if (H) {
-            const feet = applyH(H, { x: r.box.x + r.box.w / 2, y: r.box.y + r.box.h });
-            if (feet && prevFeet) dist += Math.hypot(feet.x - prevFeet.x, feet.y - prevFeet.y);
-            if (feet) prevFeet = feet;
-          }
           box = { ...r.box }; if (r.extent) prevExt = r.extent;
           lostRun = 0; conf++;
+          steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: false, shift });
           drawBox(box, false);
         } else {
           lost++; if (firstLost == null) firstLost = i; lostRun++; vel = { x: 0, y: 0 };
+          steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: true, shift });
           drawBox(box, true);
           if (lostRun > 3) break;
         }
         ptStatus(`بيتتبع… ${i} من ${total} إطار · واثق ${conf} · ضاع ${lost}`);
       }
       const firstLostT = firstLost == null ? null : (t0 + firstLost / fps).toFixed(2);
-      const metres = H ? `${fmt(dist, 1)} م` : 'مش محسوبة (محتاج معايرة الملعب)';
+      const dist = H ? trackMetres(steps, H) : { metres: null, frames: 0, gaps: 0, reason: 'no-calibration' };
+      const metres = dist.metres == null
+        ? (dist.reason === 'too-few-frames' ? 'مش محسوبة (إطارات قليلة)' : 'مش محسوبة (محتاج معايرة الملعب)')
+        : `${fmt(dist.metres, 1)} م${dist.gaps ? ` · فيها ${dist.gaps} فجوة فقد مكانها` : ''}`;
       ptStatus(`اتتبع ${(conf / fps).toFixed(1)} ثانية · واثق ${conf} إطار · ضاع ${lost} إطار`
         + (firstLostT ? ` · أول فقد عند الثانية ${firstLostT}` : ' · مفيش فقد')
         + ` · المسافة ${metres}`, lost > conf ? 'bad' : 'ok');
