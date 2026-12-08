@@ -7,6 +7,7 @@ import { exportClip, clipSupported } from './clip.js';
 import { homographyDLT, invert3, applyH } from './core/math.js';
 import { calibrationPresets, drawPitch, pitchMapper } from './core/pitch.js';
 import { Tracker, toGray, motionCandidates, assignTeams, kitSample } from './tracker.js';
+import { estimateMotion } from './core/cammotion.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
 
 const allow = async (perm, action) => {
@@ -153,6 +154,7 @@ export const video = {
           <div class="progress" style="flex:1;min-width:120px"><span id="prog" style="width:0%"></span></div>
           <span class="muted small" id="progTxt"></span>
         </div>
+        <p class="muted small" id="camLine" style="margin-top:6px"></p>
         ${state.calib ? '' : '<p class="warnbox" style="margin-top:8px">التتبع يحتاج معايرة أولًا لتحويل المواضع إلى أمتار.</p>'}
         ${state.track ? `<p class="okbox" style="margin-top:8px">يوجد تتبع محفوظ: ${state.track.frames.length} إطار · ${state.track.players.length} هوية · ${timeFmt(state.track.frames.at(-1)?.t ?? 0)}</p>` : ''}
       </div>
@@ -288,7 +290,7 @@ export const video = {
       const msg = presetPoints.length === 4
         ? 'النقاط الأربعة اتحسبت. <b>مفيش رقم دقة هنا</b> — أربع نقاط بتعدّي من نفسها دايماً. الدليل هو الخطوط البيضاء على الصورة: لازم تنطبق على خطوط الملعب.'
         : `خطأ إعادة الإسقاط: <b>${fmt(H.rms, 2)} م</b> ${H.rms < 1 ? '— معايرة جيدة' : H.rms < 2.5 ? '— مقبولة' : '— ضعيفة، أعد النقر بدقة'}`;
-      $('#calibMsg', root).innerHTML = msg;
+      $('#calibMsg', root).innerHTML = msg + calibFitReport();
       $('#saveCalib', root).disabled = false;
       canvasEl._H = H;
       if (note) note.textContent = 'الخطوط المرسومة على الصورة هي الملعب المحسوب من نقاطك. لو مش منطبقة على خطوط الملعب الحقيقية، اسحب النقاط لحد ما تنطبق — الخطأ بالأمتار لوحده مش دليل إن المعايرة صح.';
@@ -471,6 +473,8 @@ export const video = {
 
     /* ---- preview ---- */
     if (state.track) {
+      const camEl0 = $('#camLine', root);
+      if (camEl0 && state.track.cam) camEl0.innerHTML = camSummaryHTML(state.track.cam);
       const legend = $('#prevLegend', root);
       if (legend) {
         legend.innerHTML = state.track.players.map(p => `<span class="badge ${p.team === 'A' ? 'ok' : 'blue'}">${p.label} — ${p.team === 'A' ? 'فريقنا' : 'الخصم'}</span>`).join('');
@@ -478,6 +482,14 @@ export const video = {
     }
 
     /* ---- helpers ---- */
+    // The projected model on the frame is the check the analyst can trust. An
+    // automatic "agreement" percentage was tried and rejected: on a calibration
+    // that visibly sits on the paint it scored 13%, so that number would have told
+    // users their correct calibration was wrong. Nothing here reports it.
+    function calibFitReport() {
+      return '';
+    }
+
     // Project the pitch model through the inverse homography so it lands on the
     // frame. If the markings line up, the calibration is right; if they float off
     // the paint, the points are wrong no matter what the metre error says.
@@ -604,6 +616,18 @@ export const video = {
       }
     }
 
+    // The same summary is shown when the run finishes and when the panel is
+    // rebuilt from the saved track, so the analyst still sees it after a reload.
+    function camSummaryHTML(cam) {
+      if (!cam) return '';
+      if (!cam.frames) return 'حركة الكاميرا: مش مقاسة (إطار واحد أو مفيش إطارات كفاية).';
+      if (!cam.compensated) return `<span style="color:var(--amber,#e0a800)">حركة الكاميرا: المقارنة فشلت في كل ${cam.frames} إطار، فمفيش تعويض — المواضع خام.</span>`;
+      return `حركة الكاميرا: اتعوّضت في <b>${cam.compensated}</b> من <b>${cam.frames}</b> إطار
+               (متوسط ${fmt(cam.meanMag, 1)} بكسل/إطار، أقصى ${fmt(cam.maxMag, 1)}، إجمالي إزاحة ${fmt(Math.abs(cam.totalShift.x), 0)}×${fmt(Math.abs(cam.totalShift.y), 0)} بكسل).
+               ${cam.compensated < cam.frames ? `${cam.frames - cam.compensated} إطار من غير تعويض.` : ''}
+               التعويض إزاحة فقط، وبحد أقصى ٤٨ بكسل بين الإطارات — التكبير/التصغير والدوران مش متعوّضين.`;
+    }
+
     async function runTracking({ fps, from, to, total, root }) {
       const H = state.calib.H;
       tracker = new Tracker({ dt: 1 / fps, patchSize: 26, searchRadius: 14, minScore: 0.5 });
@@ -616,6 +640,11 @@ export const video = {
       }
       const frames = [];
       const dt = 1 / fps;
+      // Camera motion: on handheld or panning footage every tracked pixel moves with the
+      // camera, so the accumulated shift is taken out before a position becomes metres.
+      // Frames whose estimate is not trustworthy keep their raw position and are counted.
+      let prevRGBA = null, accX = 0, accY = 0, camOk = 0, camSum = 0, camMax = 0;
+      const cam = { frames: 0, compensated: 0, meanMag: 0, maxMag: 0 };
       for (let i = 0; i < total; i++) {
         if (cancelRun) break;
         const t = from + i * dt;
@@ -625,18 +654,25 @@ export const video = {
           ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
         }
         const img = grabGray();
-        const res = tracker.step(img, t);
+        let mv = null;
+        if (prevRGBA) {
+          mv = estimateMotion(prevRGBA, { data: img.rgba, width: img.width, height: img.height }, { maxShift: 48 });
+          cam.frames++;
+          if (mv.ok) { accX += mv.dx; accY += mv.dy; camOk++; camSum += mv.magnitude; camMax = Math.max(camMax, mv.magnitude); }
+        }
+        prevRGBA = { data: img.rgba, width: img.width, height: img.height };
+        const res = tracker.step(img, t, mv && mv.ok ? { offsetX: mv.dx, offsetY: mv.dy } : {});
         const pos = {};
         for (const r of res) {
           const tr = tracker.tracks.find(x => x.id === r.id);
           if (tr?.kind === 'ball') continue;
-          const pitch = applyH(H, { x: r.x, y: r.y });
+          const pitch = applyH(H, { x: r.x - accX, y: r.y - accY });
           if (!pitch) continue;
           pos[tr._seedId] = [Math.round(pitch.x * 100) / 100, Math.round(pitch.y * 100) / 100, Math.round(r.conf * 100) / 100];
         }
         const ballTr = res.find(r => tracker.tracks.find(x => x.id === r.id)?.kind === 'ball');
         let ball = null;
-        if (ballTr) { const p = applyH(H, { x: ballTr.x, y: ballTr.y }); if (p) ball = [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100, Math.round(ballTr.conf * 100) / 100]; }
+        if (ballTr) { const p = applyH(H, { x: ballTr.x - accX, y: ballTr.y - accY }); if (p) ball = [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100, Math.round(ballTr.conf * 100) / 100]; }
         frames.push({ t: Math.round(t * 100) / 100, pos, ball });
         if (i % 5 === 0) {
           $('#prog', root).style.width = Math.round((i / total) * 100) + '%';
@@ -650,6 +686,12 @@ export const video = {
       $('#prog', root).style.width = '100%';
       $('#progTxt', root).textContent = `${frames.length} إطار`;
 
+      cam.compensated = camOk;
+      cam.meanMag = camOk ? Math.round((camSum / camOk) * 10) / 10 : 0;
+      cam.maxMag = Math.round(camMax * 10) / 10;
+      cam.totalShift = { x: Math.round(accX * 10) / 10, y: Math.round(accY * 10) / 10 };
+      const camEl = $('#camLine', root);
+      if (camEl) camEl.innerHTML = camSummaryHTML(cam);
       const players = seeds.filter(s => s.kind !== 'ball').map(s => ({
         id: s.id, label: s.label, team: s.team, playerId: s.playerId ?? null,
       }));
@@ -657,7 +699,7 @@ export const video = {
       for (const old of await db.byIndex('tracks', 'matchId', state.matchId)) await db.del('tracks', old.id);
       await db.put('tracks', {
         matchId: state.matchId, fps, players, frames,
-        canvas: { w: canvasEl.width, h: canvasEl.height },
+        canvas: { w: canvasEl.width, h: canvasEl.height }, cam,
         calibRms: state.calib.rms, createdAt: new Date().toISOString(),
       });
       // auto-link squad players that were assigned
