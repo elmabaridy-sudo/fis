@@ -12,6 +12,7 @@ import { Detector } from './core/yolo.js';
 import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
 import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres } from './core/playertrack.js';
+import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
 
 const allow = async (perm, action) => {
   try { await requirePerm(perm, action); return true; }
@@ -179,6 +180,20 @@ export const video = {
         <p class="muted small" style="margin-top:4px">الخطوة دي بتحتاج معايرة الملعب عشان تحوّل الحركة لمترات؛ من غير معايرة بتقيس المسار بالبكسل بس.</p>
         ${state.calib ? '' : '<p class="warnbox" style="margin-top:8px">التتبع يحتاج معايرة أولًا لتحويل المواضع إلى أمتار.</p>'}
         ${state.track ? `<p class="okbox" style="margin-top:8px">يوجد تتبع محفوظ: ${state.track.frames.length} إطار · ${state.track.players.length} هوية · ${timeFmt(state.track.frames.at(-1)?.t ?? 0)}</p>` : ''}
+
+        <hr style="margin:16px 0;border:none;border-top:1px solid #24313a">
+        <h3>تتبع الكورة تلقائي</h3>
+        <p class="muted small">الكشف بيمشي على ٤ أرباع في كل إطار. القياس على ٦٥ إطار حقيقية: الإطار كامل بيدّي الكورة فوق العتبة في ٣١ إطار، والأرباع بتدّي ٤٥ — التقسيم هو اللي بيفرق، مش التكبير.
+        الإطار اللي الثقة فيه أقل من العتبة بيتعلّم «غير مؤكد»، واللي مفيش فيه قراءة خالص بيتسجل مفقود ومش بيتحط له مكان مخترع.</p>
+        <div class="row">
+          <label class="field">مدة (ث)<input id="btDur" type="number" value="3" min="1" max="20"></label>
+          <label class="field">إطارات/ث<select id="btFps"><option value="2">2</option><option value="4" selected>4</option><option value="8">8</option></select></label>
+          <span class="spacer"></span>
+          <button class="btn small" id="btRun">تتبع الكورة</button>
+          <button class="btn small danger" id="btStop" style="display:none">إيقاف</button>
+        </div>
+        <p class="small" id="btStatus">الكشف محتاج تحميل الموديل مرة واحدة، وبعدها بيتخزن على الجهاز.</p>
+        <p class="muted small" id="btCounts"></p>
       </div>
 
       <div id="panel-preview" class="card" style="margin-top:10px;display:none">
@@ -751,6 +766,104 @@ export const video = {
       pickAndTrack(x, y).catch(err => { ptStatus('التتبع اتوقف: ' + err.message, 'bad'); ptRun = null; });
     });
     $('#ptStop', root)?.addEventListener('click', () => { if (ptRun) ptRun.stop = true; });
+
+    /* ---- automatic ball path: tiled detection, three states, no invented positions ---- */
+    let btRun = null, btDet = null;
+    const btStatus = (msg, kind) => {
+      const n = $('#btStatus', root); if (!n) return;
+      n.textContent = msg;
+      n.style.color = kind === 'bad' ? '#ff8a80' : (kind === 'ok' ? '#3ddc97' : '');
+    };
+    async function ensureDetector() {
+      if (btDet?.ready) return btDet;
+      btStatus('بيحمّل الموديل…');
+      const d = new Detector({ conf: 0.25, ballConf: 0.02 });
+      await d.load(p => { if (p.total) btStatus(`بيحمّل الموديل… ${Math.round((p.pct || 0) * 100)}%`); });
+      btDet = d;
+      return d;
+    }
+    async function ballAutoTrack() {
+      if (btRun) return;
+      if (ptRun) { btStatus('سيب تتبع اللاعب يخلص الأول.', 'bad'); return; }
+      if (!ctx) { btStatus('الفيديو لسه مش جاهز.', 'bad'); return; }
+      const fps = Number($('#btFps', root)?.value) || 4;
+      const dur = Math.max(1, Math.min(20, Number($('#btDur', root)?.value) || 3));
+      btRun = { stop: false };
+      const stopBtn = $('#btStop', root); if (stopBtn) stopBtn.style.display = '';
+      const runBtn = $('#btRun', root); if (runBtn) runBtn.disabled = true;
+      const counts = $('#btCounts', root); if (counts) counts.textContent = '';
+      try {
+        const det = await ensureDetector();
+        const t0 = videoEl.currentTime;
+        const total = Math.max(1, Math.round(dur * fps));
+        const ov = $('#overlay', root);
+        const oc = ov?.getContext('2d');
+        const kx = ov ? ov.width / canvasEl.width : 1, ky = ov ? ov.height / canvasEl.height : 1;
+        const tileCv = document.createElement('canvas');
+        const tctx = tileCv.getContext('2d');
+        const frames = [];
+        let msTotal = 0;
+        for (let i = 0; i <= total; i++) {
+          if (btRun.stop || cancelRun) break;
+          const t = t0 + i / fps;
+          const f = await frameRGBA(t);
+          const rects = tileRects(f.w, f.h, BALL_TILES, BALL_TILES);
+          if (!rects.length) throw new Error('الإطار أصغر من إنه يتقسم.');
+          const tStart = performance.now();
+          const tileResults = [];
+          for (const rect of rects) {
+            tileCv.width = rect.w; tileCv.height = rect.h;
+            tctx.drawImage(canvasEl, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+            const d = await det.detect(tileCv);
+            tileResults.push({ rect, boxes: d.boxes || [] });
+          }
+          const ms = performance.now() - tStart;
+          msTotal += ms;
+          const best = mergeBallBoxes(tileResults);
+          const score = best ? best.score : 0;
+          const st = classifyBall(score);
+          frames.push({ t, score, state: st, box: st === 'lost' ? null : best });
+          if (oc) {
+            oc.clearRect(0, 0, ov.width, ov.height);
+            if (best && st !== 'lost') {
+              const r = Math.max(7, best.h * 1.6);
+              oc.beginPath();
+              oc.arc(best.cx * kx, best.cy * ky, r, 0, Math.PI * 2);
+              oc.strokeStyle = st === 'unsure' ? '#f0b429' : '#3ddc97';
+              oc.lineWidth = 2;
+              if (st === 'unsure') oc.setLineDash([4, 3]); else oc.setLineDash([]);
+              oc.stroke();
+              oc.setLineDash([]);
+              oc.fillStyle = st === 'unsure' ? '#f0b429' : '#3ddc97';
+              oc.font = '11px sans-serif'; oc.textAlign = 'center';
+              oc.fillText(st === 'unsure' ? 'غير مؤكد' : 'كرة', best.cx * kx, best.cy * ky - r - 4);
+            }
+          }
+          const done = i + 1;
+          const per = msTotal / done;
+          btStatus(`بيتتبع الكورة… ${done} من ${total + 1} إطار · ${(per / 1000).toFixed(2)} ثانية/إطار`
+            + (per * (total + 1 - done) / 1000 > 3 ? ` · باقي ~${Math.round(per * (total + 1 - done) / 1000)} ث` : ''));
+        }
+        const path = ballPath(frames);
+        const sum = ballSummary(frames);
+        state.ballTrack = { fps, from: t0, frames: path, summary: sum };
+        const perFrame = frames.length ? msTotal / frames.length / 1000 : 0;
+        if (counts) counts.textContent = ballSummaryText(sum) + ` · ${perFrame.toFixed(2)} ثانية/إطار على الجهاز ده`;
+        btStatus(sum.confident
+          ? `خلاص: ${sum.confident} إطار الكورة فيه مقروءة، ${sum.unsure} غير مؤكد، ${sum.lost} مفقود.`
+          : 'مفيش ولا إطار قُرئت فيه الكورة فوق العتبة في المقطع ده — ده مش خطأ في التشغيل، الكشف مش شايفها.',
+          sum.confident ? 'ok' : 'bad');
+        toast('مسار الكورة اتسجل', 'ok');
+      } catch (err) {
+        btStatus('تتبع الكورة اتوقف: ' + err.message, 'bad');
+      } finally {
+        if (stopBtn) stopBtn.style.display = 'none';
+        if (runBtn) runBtn.disabled = false;
+        btRun = null;
+      }
+    }
+    $('#btRun', root)?.addEventListener('click', () => { ballAutoTrack(); });
+    $('#btStop', root)?.addEventListener('click', () => { if (btRun) btRun.stop = true; });
 
     function drawOverlay() {
       const ov = $('#overlay', root);
