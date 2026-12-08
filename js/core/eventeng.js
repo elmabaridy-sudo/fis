@@ -220,3 +220,144 @@ export function detectGoals(frames, dims = DEFAULT_DIMS, opts = {}) {
     evidence: `الكرة عبرت خط المرمى بين القائمين عند ${r2(crossing.y)} م من العرض — هدف مرشح يحتاج تأكيد المحلل`,
   };
 }
+
+// ---------------------------------------------------------------- possession runs
+
+// Consecutive samples where one player is the closest to the ball and inside
+// `radius`. A run is the only evidence these engines accept that a player "had"
+// the ball: no run, no dribble, no carry, no loss.
+export function possessionRuns(frames, opts = {}) {
+  const radius = opts.radius ?? 3.0;
+  const minSamples = opts.minSamples ?? 2;
+  const runs = [];
+  let cur = null;
+  for (const f of frames ?? []) {
+    const b = f?.ball;
+    if (!b || !Number.isFinite(b[0]) || (b[2] ?? 1) < (opts.minConf ?? 0.3)) { cur = null; continue; }
+    let best = null, bd = Infinity;
+    for (const [id, p] of Object.entries(f.pos ?? {})) {
+      if (!p || p[2] < (opts.minConf ?? 0.3)) continue;
+      const d = Math.hypot(p[0] - b[0], p[1] - b[1]);
+      if (d < bd) { bd = d; best = id; }
+    }
+    if (!best || bd > radius) { cur = null; continue; }
+    if (!cur || cur.id !== best) {
+      cur = { id: best, t0: f.t, t1: f.t, samples: [{ t: f.t, x: b[0], y: b[1], px: f.pos[best][0], py: f.pos[best][1] }] };
+      runs.push(cur);
+    } else {
+      cur.t1 = f.t;
+      cur.samples.push({ t: f.t, x: b[0], y: b[1], px: f.pos[best][0], py: f.pos[best][1] });
+    }
+  }
+  return runs.filter(r => r.samples.length >= minSamples);
+}
+
+// ---------------------------------------------------------------- dribbles
+
+// A dribble needs a carrier moving at the ball, an opponent close enough to be
+// beaten, and the ball ending up past that opponent. Anything less is a carry.
+export function detectDribbles(frames, dims = DEFAULT_DIMS, opts = {}) {
+  const attackDir = opts.attackDir ?? 1;
+  const teamOf = Object.fromEntries((opts.players ?? []).map(p => [p.id, p.team]));
+  const runs = possessionRuns(frames, opts);
+  const out = [];
+  for (const run of runs) {
+    if (run.t1 - run.t0 < (opts.minDuration ?? 0.6)) continue;
+    const first = run.samples[0], last = run.samples[run.samples.length - 1];
+    const gain = (last.px - first.px) * attackDir;
+    const carrierTeam = teamOf[run.id];
+    if (!carrierTeam) continue;
+
+    const startFrame = (frames ?? []).find(f => Math.abs(f.t - first.t) < 1e-6);
+    let opp = null, od = Infinity;
+    for (const [id, p] of Object.entries(startFrame?.pos ?? {})) {
+      if (!p || p[2] < 0.2 || teamOf[id] === carrierTeam) continue;
+      const d = Math.hypot(p[0] - first.px, p[1] - first.py);
+      if (d < od) { od = d; opp = { id, x: p[0], y: p[1] }; }
+    }
+    if (!opp || od > (opts.duelRadius ?? 3.5)) continue;      // nobody to beat
+
+    const endFrame = (frames ?? []).find(f => Math.abs(f.t - last.t) < 1e-6);
+    const oppEnd = endFrame?.pos?.[opp.id];
+    if (!oppEnd || oppEnd[2] < 0.2) continue;                  // opponent not tracked at the end
+    const oppNowBehind = (oppEnd[0] - last.px) * attackDir < -0.5;
+    const gapNow = Math.hypot(oppEnd[0] - last.px, oppEnd[1] - last.py);
+    const success = gain >= (opts.minGain ?? 4) && oppNowBehind && gapNow >= 2;
+    if (!success && gain < 2) continue;                        // no attempt worth recording
+    out.push({
+      type: success ? 'dribble' : 'dribble_fail',
+      t: r2(last.t), playerId: run.id, team: carrierTeam,
+      x: r2(last.px), y: r2(last.py),
+      gain: r2(gain), opponentId: opp.id, conf: r2(success ? 0.55 : 0.4), source: 'derived',
+      evidence: success
+        ? `تجاوز ${opp.id}: تقدّم ${r2(gain)} م والخصم بقى وراه بفارق ${r2(gapNow)} م`
+        : `محاولة مراوغة على ${opp.id} ما عدّتش: تقدّم ${r2(gain)} م بس`,
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- defensive actions
+
+// A change of possession is the only thing these actions are built on, and the
+// type comes from how close the two players were and how fast the ball moved.
+export function detectDefensiveActions(frames, dims = DEFAULT_DIMS, opts = {}) {
+  const attackDir = opts.attackDir ?? 1;
+  const teamOf = Object.fromEntries((opts.players ?? []).map(p => [p.id, p.team]));
+  const runs = possessionRuns(frames, opts);
+  const out = [];
+  for (let i = 1; i < runs.length; i++) {
+    const a = runs[i - 1], b = runs[i];
+    const ta = teamOf[a.id], tb = teamOf[b.id];
+    if (!ta || !tb || ta === tb) continue;
+    const gap = b.t0 - a.t1;
+    if (gap > (opts.maxGap ?? 3)) continue;
+
+    const lastA = a.samples[a.samples.length - 1], firstB = b.samples[0];
+    const sep = Math.hypot(lastA.px - firstB.px, lastA.py - firstB.py);
+    const ballSpeed = (() => {
+      const p0 = a.samples[Math.max(0, a.samples.length - 2)], p1 = a.samples[a.samples.length - 1];
+      const dt = p1.t - p0.t;
+      return dt > 0 ? Math.hypot(p1.x - p0.x, p1.y - p0.y) / dt : 0;
+    })();
+
+    let type = 'recovery', conf = 0.45, why = 'استعادة بعد فقدان';
+    if (sep <= 1.5) { type = 'tackle'; conf = 0.55; why = `التحام مباشر على مسافة ${r2(sep)} م`; }
+    else if (ballSpeed >= 5 && sep <= 3) { type = 'interception'; conf = 0.5; why = `قطع كرة متحركة بسرعة ${r2(ballSpeed)} م/ث`; }
+    out.push({
+      type, t: r2(firstB.t), playerId: b.id, team: tb,
+      x: r2(firstB.px), y: r2(firstB.py),
+      from: a.id, conf: r2(conf), source: 'derived',
+      evidence: `${why}: الكرة من ${a.id} (${ta}) إلى ${b.id} (${tb})`,
+    });
+
+    // the other side of the same change: the carrier lost the ball
+    out.push({
+      type: 'loss', t: r2(firstB.t), playerId: a.id, team: ta,
+      x: r2(lastA.px), y: r2(lastA.py),
+      to: b.id, conf: r2(conf), source: 'derived',
+      evidence: `فقدان الكرة من ${a.id} إلى ${b.id}`,
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- chance creation
+
+// A pass becomes a key pass only when a shot by the same team follows it inside
+// the window; the link is stored so the report can show the pair.
+export function linkChances(events, opts = {}) {
+  const window = opts.window ?? 10;
+  const shots = (events ?? []).filter(e => e.type === 'shot' || e.type === 'shot_on');
+  const out = [];
+  for (const e of events ?? []) {
+    if (!(e.type === 'pass' || e.type === 'cross' || e.type === 'key_pass')) continue;
+    const shot = shots.find(s => s.t > e.t && s.t - e.t <= window && (!e.team || !s.team || s.team === e.team));
+    if (!shot) continue;
+    const linked = { ...e, type: 'key_pass', keyPass: true, chanceFor: { t: shot.t, x: shot.x, y: shot.y } };
+    if (linked.pass) linked.pass = { ...linked.pass, key: true };
+    linked.evidence = `${e.evidence} — تبعتها تسديدة بعد ${r2(shot.t - e.t)} ث`;
+    out.push(linked);
+  }
+  return out;
+}
