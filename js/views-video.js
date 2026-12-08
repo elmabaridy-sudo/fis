@@ -108,7 +108,7 @@ export const video = {
 
       <div class="row" style="margin-top:12px;gap:6px">
         <button class="tab active" data-panel="calib">1) معايرة الملعب</button>
-        <button class="tab" data-panel="ptrack">2) تتبع لاعب</button>
+        <button class="tab" data-panel="ptrack">تتبع لاعب</button>
         <button class="tab" data-panel="track">2) التتبع</button>
         <button class="tab" data-panel="preview">3) المعاينة</button>
       </div>
@@ -257,7 +257,7 @@ export const video = {
     $('#frameBtn', root)?.addEventListener('click', () => { drawFrame(); toast('تم التقاط الإطار', 'ok'); });
     $$('[data-panel]', root).forEach(b => b.addEventListener('click', () => {
       $$('[data-panel]', root).forEach(x => x.classList.toggle('active', x === b));
-      for (const p of ['calib', 'track', 'preview']) $('#panel-' + p, root).style.display = p === b.dataset.panel ? '' : 'none';
+      for (const p of ['calib', 'ptrack', 'track', 'preview']) $('#panel-' + p, root).style.display = p === b.dataset.panel ? '' : 'none';
       if (b.dataset.panel === 'track') drawFrame();
     }));
 
