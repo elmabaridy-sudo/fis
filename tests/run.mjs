@@ -1162,6 +1162,52 @@ import * as GT from '../js/core/groundtruth.js';
   ok('the summary measures the longest run, not the total', s.longestRun === 31 && s.frames === 65);
 }
 
+/* ---------- xG: the estimate has to move the right way and admit its gaps ---------- */
+{
+  const XG = await import('../js/core/xg.js');
+  const near11 = XG.shotXg({ x: 94, y: 34 });      // 11 m out, central
+  const six = XG.shotXg({ x: 99, y: 34 });         // 6 m out, central
+  const far30 = XG.shotXg({ x: 75, y: 34 });       // 30 m out, central
+  ok('a tap-in is worth more than a long shot', six.p > far30.p, `${round(six.p)} vs ${round(far30.p)}`);
+  ok('a 6 m central shot is a real chance, above 0.25', six.p > 0.25, round(six.p));
+  ok('a 30 m central shot is under 0.05', far30.p < 0.05, round(far30.p));
+  // Same distance, worse angle: a wide position must be worth less.
+  const wide = XG.shotXg({ x: 94, y: 4 });
+  ok('a wide shot from the same distance is worth less', wide.p < near11.p, `${round(wide.p)} vs ${round(near11.p)}`);
+  ok('the angle shrinks when the shot is wide', wide.angle < near11.angle, `${round(wide.angle)} vs ${round(near11.angle)}`);
+  // A header from the same spot is harder than a shot with the foot.
+  const head = XG.shotXg({ x: 94, y: 34, header: true });
+  ok('a header is worth less than the same shot off the foot', head.p < near11.p, `${round(head.p)} vs ${round(near11.p)}`);
+  // Locked to the fitted coefficients: if the model is retuned, this number moves and the test fails.
+  near('11 m central shot is 0.158', near11.p, 0.158, 0.01);
+  // Both ways: no position is not a zero, it is nothing.
+  ok('a shot with no position returns null, not a number', XG.shotXg({}) === null && XG.shotXg({ x: null, y: 3 }) === null);
+  ok('a shot with a NaN position returns null', XG.shotXg({ x: NaN, y: 34 }) === null);
+  // Every position on the pitch gives a probability inside [0,1] and falls with distance.
+  let inside = true, monotone = true, prev = -1;
+  for (let x = 0; x <= 105; x += 5) {
+    const r = XG.shotXg({ x, y: 34 });
+    if (!(r.p >= 0 && r.p <= 1)) inside = false;
+    // Walking from x=60 towards the goal, the chance must never fall.
+    if (x >= 60) { if (r.p < prev - 1e-12) monotone = false; prev = r.p; }
+  }
+  ok('every position on the pitch gives a probability in [0,1]', inside);
+  ok('along the centre line, xG never falls as the shot gets closer', monotone);
+  // The total counts positioned shots and reports the ones it could not place.
+  const t = XG.xgTotal([{ x: 94, y: 34 }, { x: 99, y: 34 }, { x: null, y: null }, {}]);
+  ok('the xG total sums only the positioned shots', t.shots === 2 && t.missing === 2, JSON.stringify(t));
+  ok('the xG total is the sum of the two chances, not an average', Math.abs(t.total - (near11.p + six.p)) < 1e-9, round(t.total));
+  ok('an unpositioned shot adds nothing to the total', t.total > 0 && t.total < 1);
+  ok('no shots gives an empty total, not a fake zero chance', XG.xgTotal([]).shots === 0 && XG.xgTotal([]).total === 0);
+  ok('penalties are not treated as open-play shots', !XG.SHOT_TYPES.has('penalty') && XG.SHOT_TYPES.has('goal'));
+  // The disclosure the screen prints must name the source, the sample and the accuracy.
+  const note = XG.xgNote();
+  ok('the xG note names the model source', note.includes('StatsBomb'));
+  ok('the xG note gives the sample size', note.includes(String(XG.XG_MODEL.shots)));
+  ok('the xG note states the measured accuracy', note.includes('AUC'));
+  ok('the xG note says it is an estimate, not a measurement', note.includes('تقدير'));
+}
+
 /* ---------- summary ---------- */
 const failed = results.filter(r => r[0] === 'FAIL');
 for (const [st, name, detail] of results) {
