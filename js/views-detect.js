@@ -220,7 +220,16 @@ export const detect = {
           ? `<br><span class="muted small">0 حدث مرشح: الأحداث بتتولد من حركة الكرة، والكورة مش متكتشفة في المقطع ده
              (جرب جودة 640 من الإعدادات فوق، أو علّم الكرة يدويًا من شاشة تحليل الفيديو).</span>`
           : '';
-        msg.innerHTML = `تم: ${det.stats.frames} إطار كشف · ${track.frames.length} إطار تتبع · <b>${n} حدث مرشح</b> للمراجعة.${why0}
+        const c = track.cam;
+        const camLine = !c || !c.frames
+          ? `<br><span class="muted small">حركة الكاميرا: مش مقاسة في التشغيل ده (إطار واحد أو مفيش إطارات كفاية).</span>`
+          : c.compensated === 0
+            ? `<br><span class="warnbox small" style="display:block;margin-top:6px">حركة الكاميرا: المقارنة فشلت في كل ${c.frames} إطار، فمفيش تعويض — المواضع خام زي ما التقطها التتبع.</span>`
+            : `<br><span class="muted small">حركة الكاميرا: اتعوّضت في <b>${c.compensated}</b> من <b>${c.frames}</b> إطار
+               (متوسط ${fmt(c.meanMag, 1)} بكسل/إطار، أقصى ${fmt(c.maxMag, 1)}، إجمالي إزاحة ${fmt(c.totalShift.x, 0)}×${fmt(c.totalShift.y, 0)} بكسل).
+               ${c.compensated < c.frames ? `${c.frames - c.compensated} إطار من غير تعويض (المشهد اتغير أكتر من اللازم).` : ''}
+               التعويض إزاحة فقط، وبحد أقصى ٤٨ بكسل بين الإطارات — التكبير/التصغير والدوران والحركة الأسرع من كده مش متعوّضين.</span>`;
+        msg.innerHTML = `تم: ${det.stats.frames} إطار كشف · ${track.frames.length} إطار تتبع · <b>${n} حدث مرشح</b> للمراجعة.${camLine}${why0}
           <div class="row" style="margin-top:8px"><button class="btn small" id="autoEvents">راجع الأحداث</button>
           <button class="btn small ghost" id="autoCoach">لوحة المدرب</button></div>`;
         $('#autoEvents', box)?.addEventListener('click', () => { location.hash = '#/events'; });
