@@ -1,0 +1,1115 @@
+// FIS engine test suite. Runs under node (no browser needed) against the same
+// modules the app ships. Every assertion checks real computation.
+
+let pass = 0, fail = 0;
+const results = [];
+function ok(name, cond, detail = '') {
+  if (cond) { pass++; results.push(['PASS', name, detail]); }
+  else { fail++; results.push(['FAIL', name, detail]); }
+}
+function near(name, got, want, tol, unit = '') {
+  const d = Math.abs(got - want);
+  ok(name, d <= tol, `got ${round(got)} want ${round(want)} ±${tol}${unit}`);
+}
+const round = v => Math.round(v * 1000) / 1000;
+
+import * as M from '../js/core/math.js';
+import * as P from '../js/core/pitch.js';
+import * as MET from '../js/core/metrics.js';
+import * as HM from '../js/core/heatmap.js';
+import * as TAC from '../js/core/tactical.js';
+import * as CAM from '../js/core/cammotion.js';
+import * as TR from '../js/tracker.js';
+import * as EV from '../js/events.js';
+import * as AN from '../js/analyst.js';
+import * as RP from '../js/report.js';
+import * as INT from '../js/integrations.js';
+import * as PH from '../js/core/phases.js';
+import * as OX from '../js/core/ooxml.js';
+import * as CO from '../js/views-coach.js';
+import * as EE from '../js/core/eventeng.js';
+import * as EH from '../js/core/eventheat.js';
+import * as PT from '../js/core/playertrack.js';
+import * as QC from '../js/core/qcheck.js';
+import * as GT from '../js/core/groundtruth.js';
+
+/* ---------- 1. math ---------- */
+{
+  const src = [{ x: 0, y: 0 }, { x: 800, y: 0 }, { x: 800, y: 500 }, { x: 0, y: 500 }];
+  const dst = [{ x: 0, y: 0 }, { x: 105, y: 0 }, { x: 105, y: 68 }, { x: 0, y: 68 }];
+  const r = M.homographyDLT(src, dst);
+  ok('homography solves 4 points', r.ok);
+  near('homography rms is ~0', r.rms, 0, 1e-6, ' m');
+  const c = M.applyH(r.H, { x: 400, y: 250 });
+  near('homography centre maps to pitch centre x', c.x, 52.5, 1e-6);
+  near('homography centre maps to pitch centre y', c.y, 34, 1e-6);
+
+  // noisy real-world-ish points still solve with small error
+  const noisy = [{ x: 12, y: 30 }, { x: 690, y: 40 }, { x: 700, y: 470 }, { x: 20, y: 460 }];
+  const dst2 = [{ x: 0, y: 0 }, { x: 105, y: 0 }, { x: 105, y: 68 }, { x: 0, y: 68 }];
+  const r2 = M.homographyDLT(noisy, dst2);
+  ok('homography solves skewed quad', r2.ok && r2.rms < 0.001);
+
+  ok('homography rejects collinear points', !M.homographyDLT(
+    [{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 2, y: 2 }, { x: 3, y: 3 }], dst2).ok);
+
+  const A = [[2, 1, -1], [-3, -1, 2], [-2, 1, 2]], b = [8, -11, -3];
+  const x = M.solveLinear(A, b);
+  near('solveLinear x0', x[0], 2, 1e-9); near('solveLinear x1', x[1], 3, 1e-9); near('solveLinear x2', x[2], -1, 1e-9);
+
+  const k = new M.KalmanCV(0, 0, 0.1);
+  for (let i = 1; i <= 10; i++) { k.predict(0.1); k.update(i * 1.0, 0); }
+  near('kalman tracks position', k.pos.x, 10, 1.0);
+  ok('kalman estimates velocity', Math.abs(k.vel.x - 10) < 2.5, `v=${round(k.vel.x)} m/s`);
+
+  const km = M.kmeans1d([10, 11, 12, 50, 51, 52, 90, 91], 3);
+  ok('kmeans1d finds 3 bands', km.centers.length === 3 && km.centers[2] > 80);
+  near('percentile p50', M.percentile([1, 2, 3, 4, 5], 50), 3, 1e-9);
+}
+
+/* ---------- 2. pitch ---------- */
+{
+  ok('thirdOf defensive', P.thirdOf(10) === 'def');
+  ok('thirdOf attacking', P.thirdOf(90) === 'att');
+  ok('channelOf centre', P.channelOf(34) === 'c3');
+  ok('inBox right side', P.inBox(100, 34, P.DEFAULT_DIMS, 'right'));
+  ok('not inBox outside', !P.inBox(50, 34, P.DEFAULT_DIMS, 'right'));
+  // Four points fit exactly, so their residual is always zero. At least one preset
+  // must carry more than four points for the reported error to mean anything.
+  ok('calibration presets have >= 4 points', P.calibrationPresets().every(p => p.points.length >= 4));
+  ok('a preset gives a real residual (>4 points)', P.calibrationPresets().some(p => p.points.length > 4));
+  ok('preset point names are unique per preset', P.calibrationPresets().every(p => new Set(p.points.map(q => q.name)).size === p.points.length));
+  ok('preset ids are unique', new Set(P.calibrationPresets().map(p => p.id)).size === P.calibrationPresets().length);
+}
+
+/* ---------- 2b. calibration round trip ---------- */
+{
+  // Take a known homography, project the pitch model into image space, feed four
+  // of those projections back in as if they were tapped, and check the recovered
+  // homography draws the whole pitch where the true one does. This is the check
+  // that the drawing and the maths agree, not just that the solver ran.
+  const Htrue = [2.9, 0.42, 80, -0.06, 2.2, 90, 0.0007, 0.0012, 1];
+  const pitchPt = (x, y) => { const w = Htrue[6] * x + Htrue[7] * y + Htrue[8]; return { x: (Htrue[0] * x + Htrue[1] * y + Htrue[2]) / w, y: (Htrue[3] * x + Htrue[4] * y + Htrue[5]) / w }; };
+  const corners = [{ x: 0, y: 0 }, { x: 105, y: 0 }, { x: 105, y: 68 }, { x: 0, y: 68 }];
+  const tapped = corners.map(c => pitchPt(c.x, c.y));
+  const H = M.homographyDLT(tapped, corners);
+  ok('round-trip homography solves', H.ok, H.reason);
+  near('round-trip residual is zero for four points', H.rms, 0, 1e-6, ' m');
+  let worst = 0;
+  for (let x = 0; x <= 105; x += 15) {
+    for (let y = 0; y <= 68; y += 17) {
+      const want = pitchPt(x, y);
+      const got = M.applyH(M.invert3(H.H), { x, y });
+      worst = Math.max(worst, Math.hypot(want.x - got.x, want.y - got.y));
+    }
+  }
+  near('recovered homography redraws the pitch within a pixel', worst, 0, 0.5, ' px');
+}
+
+/* ---------- 2c. camera motion ---------- */
+{
+  const W = 160, H = 120;
+  const make = (seed) => {
+    let s = seed;
+    const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+    const base = new Float32Array(W * H).map(() => rnd());
+    const img = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        let acc = 0, n = 0;
+        for (let yy = -2; yy <= 2; yy++) for (let xx = -2; xx <= 2; xx++) {
+          const X = Math.min(W - 1, Math.max(0, x + xx)), Y = Math.min(H - 1, Math.max(0, y + yy));
+          acc += base[Y * W + X]; n++;
+        }
+        const v = Math.round((acc / n) * 255);
+        const p = (y * W + x) * 4;
+        img[p] = img[p + 1] = img[p + 2] = v; img[p + 3] = 255;
+      }
+    }
+    return { data: img, width: W, height: H };
+  };
+  const shiftBy = (img, dx, dy) => {
+    const out = new Uint8ClampedArray(img.data.length);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const sx = x - dx, sy = y - dy;
+      const p = (y * W + x) * 4;
+      if (sx < 0 || sy < 0 || sx >= W || sy >= H) { out[p] = out[p + 1] = out[p + 2] = 0; out[p + 3] = 255; continue; }
+      const q = (sy * W + sx) * 4;
+      out[p] = img.data[q]; out[p + 1] = img.data[q + 1]; out[p + 2] = img.data[q + 2]; out[p + 3] = 255;
+    }
+    return { data: out, width: W, height: H };
+  };
+
+  const a = make(7), b = shiftBy(a, 5, -3);
+  const m = CAM.estimateMotion(a, b, { maxShift: 16 });
+  ok('camera motion: estimate is usable', m.ok, JSON.stringify(m));
+  near('camera motion: dx recovered', m.dx, 5, 0.5, ' px');
+  near('camera motion: dy recovered', m.dy, -3, 0.5, ' px');
+
+  const still = CAM.estimateMotion(a, a, { maxShift: 16 });
+  near('camera motion: identical frames give no motion', Math.hypot(still.dx, still.dy), 0, 0.2, ' px');
+
+  const other = make(99);
+  const junk = CAM.estimateMotion(a, other, { maxShift: 16 });
+  ok('camera motion: unrelated frames are rejected', junk.ok === false, JSON.stringify(junk));
+  ok('camera motion: a real move is accepted', m.ok === true && m.gain > 0.3, `gain ${m.gain}`);
+
+  const acc = CAM.accumulateMotion([m, m, m]);
+  near('camera motion: three moves accumulate', acc.x, 15, 1.5, ' px');
+  const broken = CAM.accumulateMotion([m, { ok: false }]);
+  ok('camera motion: a failed link breaks the chain', broken.ok === false);
+}
+
+/* ---------- 3. physical metrics ---------- */
+{
+  // 1) constant 3 m/s for 20 s at 10 fps -> 60 m
+  const frames = [];
+  for (let i = 0; i <= 200; i++) frames.push({ t: i * 0.1, pos: { p1: [10 + i * 0.3, 34, 0.9] } });
+  const track = { fps: 10, players: [{ id: 'p1', team: 'A', label: '#9' }], frames };
+  const r = MET.computePhysical(track, { calibRms: 0.5 });
+  const p = r.perPlayer.p1;
+  near('distance for 3 m/s x 20 s', p.distance, 60, 1.2, ' m');
+  near('max speed 3 m/s = 10.8 km/h', p.maxSpeed, 10.8, 0.4, ' km/h');
+  ok('3 m/s lands in jog band', p.distanceByBand.jog > 55, JSON.stringify(p.distanceByBand));
+  ok('no sprints at 3 m/s', p.sprints === 0);
+  ok('coverage 1.0', Math.abs(p.coverage - 1) < 1e-6);
+  ok('confidence high with good calibration', p.confidence === 'high', `margin ${p.marginPct}%`);
+
+  // 2) sprint burst 8 m/s for 2 s -> 16 m and 1 sprint
+  const f2 = [];
+  for (let i = 0; i <= 40; i++) f2.push({ t: i * 0.1, pos: { p1: [10 + i * 0.8, 34, 0.9] } });
+  const r2 = MET.computePhysical({ fps: 10, players: [{ id: 'p1', team: 'A' }], frames: f2 }, { calibRms: 0.5 });
+  ok('sprint counted', r2.perPlayer.p1.sprints === 1, `sprints=${r2.perPlayer.p1.sprints}`);
+  near('sprint distance', r2.perPlayer.p1.distanceByBand.sprint, 32, 2, ' m');
+
+  // 3) tracking glitch (teleport) must be rejected, not turned into distance
+  const f3 = [];
+  for (let i = 0; i <= 50; i++) {
+    const jump = i === 25 ? 60 : 0;
+    f3.push({ t: i * 0.1, pos: { p1: [10 + i * 0.3 + jump, 34, 0.9] } });
+  }
+  const r3 = MET.computePhysical({ fps: 10, players: [{ id: 'p1', team: 'A' }], frames: f3 }, { calibRms: 0.5 });
+  ok('teleport rejected as glitch', r3.perPlayer.p1.glitches >= 1, `glitches=${r3.perPlayer.p1.glitches}`);
+  ok('distance stays plausible after glitch', r3.perPlayer.p1.distance < 25, `d=${r3.perPlayer.p1.distance}`);
+
+  // 4) long gap is not bridged
+  const f4 = [{ t: 0, pos: { p1: [10, 34, 0.9] } }, { t: 0.1, pos: { p1: [10.3, 34, 0.9] } }, { t: 5.0, pos: { p1: [40, 34, 0.9] } }];
+  const r4 = MET.computePhysical({ fps: 10, players: [{ id: 'p1', team: 'A' }], frames: f4 }, { calibRms: 0.5 });
+  ok('gap counted and not bridged', r4.perPlayer.p1.gaps === 1 && r4.perPlayer.p1.distance < 1, `d=${r4.perPlayer.p1.distance}`);
+
+  // 5) poor calibration lowers confidence
+  const r5 = MET.computePhysical(track, { calibRms: 4.0 });
+  ok('bad calibration lowers confidence', r5.perPlayer.p1.marginPct > p.marginPct, `${r5.perPlayer.p1.marginPct}% vs ${p.marginPct}%`);
+
+  // 6) halves split
+  const r6 = MET.computePhysical(track, { calibRms: 0.5, halfBreak: 10 });
+  near('halves split 50/50', r6.perPlayer.p1.halves.first.distance, 30, 1.5, ' m');
+  near('halves split second half', r6.perPlayer.p1.halves.second.distance, 30, 1.5, ' m');
+
+  // 7) possession timeline
+  const pf = [];
+  for (let i = 0; i < 20; i++) pf.push({ t: i * 0.1, pos: { a: [50, 34, 0.9], b: [60, 34, 0.9] }, ball: [50.5, 34, 0.9] });
+  const tl = MET.possessionTimeline({ fps: 10, players: [{ id: 'a', team: 'A' }, { id: 'b', team: 'B' }], frames: pf });
+  ok('possession attributed to nearest player', tl[0].id === 'a');
+}
+
+/* ---------- 4. heatmap ---------- */
+{
+  const pts = [];
+  for (let i = 0; i < 1000; i++) pts.push({ x: 20 + Math.random() * 6, y: 20 + Math.random() * 6, w: 1 });
+  const g = HM.buildHeatmap(pts, { sigma: 1.2 });
+  ok('grid covers pitch', g.nx >= 52 && g.ny >= 34);
+  ok('heatmap has a peak', g.max > 0);
+  const st = HM.occupancyStats(g);
+  ok('occupancy reports defensive third', st.third.def > 80, JSON.stringify(st.third));
+  ok('coverage under 100% for a corner cluster', st.coveragePct < 30, st.coveragePct + '%');
+  const e1 = HM.spatialEntropy(g);
+  const wide = [];
+  for (let i = 0; i < 1000; i++) wide.push({ x: Math.random() * 105, y: Math.random() * 68 });
+  const e2 = HM.spatialEntropy(HM.buildHeatmap(wide, { sigma: 1.2 }));
+  ok('spread-out data has higher entropy', e2 > e1, `${round(e2)} > ${round(e1)}`);
+  ok('heat colours ramp from transparent', HM.heatColor(0)[3] === 0 && HM.heatColor(1)[3] > 200);
+}
+
+/* ---------- 5. tactical ---------- */
+{
+  // a 4-4-2 block, 10 players, held for 50 frames
+  const xs = [15, 15, 18, 18, 32, 32, 35, 35, 50, 50];
+  const ys = [10, 58, 26, 42, 10, 58, 26, 42, 20, 48];
+  const frames = [];
+  for (let i = 0; i < 50; i++) {
+    const pos = {};
+    xs.forEach((x, j) => { pos['p' + j] = [x + Math.sin(i / 5 + j) * 0.5, ys[j], 0.9]; });
+    frames.push({ t: i * 0.2, pos });
+  }
+  const track = { fps: 5, players: xs.map((_, j) => ({ id: 'p' + j, team: 'A' })), frames };
+  const ids = xs.map((_, j) => 'p' + j);
+  const series = TAC.shapeSeries(track, ids);
+  ok('shape series produced', series.length === 50);
+  const sum = TAC.shapeSummary(series);
+  ok('team width ~48 m', Math.abs(sum.width - 48) < 4, `width=${sum.width}`);
+  ok('team depth ~35 m', Math.abs(sum.depth - 35) < 6, `depth=${sum.depth}`);
+  const ap = TAC.averagePositions(track);
+  const players = Object.entries(ap).map(([id, avg]) => ({ id, avg }));
+  const f = TAC.estimateFormation(players);
+  ok('formation estimated as 4-4-2', f.ok && f.shape === '4-4-2', f.shape ?? f.reason);
+  ok('line gaps are positive', f.gaps.every(g => g > 0));
+  ok('formation refuses with 5 players', !TAC.estimateFormation(players.slice(0, 5)).ok);
+
+  const sup = TAC.superiority(track);
+  ok('superiority covers all thirds', Object.keys(sup).length >= 2);
+  const net = TAC.passingNetwork([{ from: 'a', to: 'b' }, { from: 'a', to: 'b' }, { from: 'b', to: 'c' }]);
+  ok('passing network counts links', net.topLinks[0][0] === 'a>b' && net.topLinks[0][1] === 2);
+}
+
+/* ---------- 6. tracker ---------- */
+{
+  function frame(w, h, objs) {
+    const g = new Float32Array(w * h).fill(50);
+    for (const o of objs) for (let y = o.y; y < o.y + o.s; y++) for (let x = o.x; x < o.x + o.s; x++) {
+      if (x >= 0 && y >= 0 && x < w && y < h) g[y * w + x] = 230;
+    }
+    return { gray: g, width: w, height: h };
+  }
+  const W = 240, H = 140;
+  const f0 = frame(W, H, [{ x: 20, y: 40, s: 18 }, { x: 180, y: 90, s: 18 }]);
+  const tr = new TR.Tracker({ patchSize: 20, searchRadius: 12, minScore: 0.4 });
+  const a = tr.seed(f0, 29, 49);
+  const b = tr.seed(f0, 189, 99);
+  let errA = 0, errB = 0;
+  for (let i = 1; i <= 10; i++) {
+    const f = frame(W, H, [{ x: 20 + i * 6, y: 40, s: 18 }, { x: 180 - i * 4, y: 90, s: 18 }]);
+    tr.step(f);
+    errA = Math.abs(a.kf.pos.x - (29 + i * 6));
+    errB = Math.abs(b.kf.pos.x - (189 - i * 4));
+  }
+  ok('tracker follows object A (px error < 3)', errA < 3, `err=${round(errA)}px`);
+  ok('tracker follows object B (px error < 3)', errB < 3, `err=${round(errB)}px`);
+  ok('tracker keeps identity across frames', tr.tracks.length === 2);
+
+  // occlusion: object disappears for 3 frames then returns
+  const t2 = new TR.Tracker({ patchSize: 20, searchRadius: 12, minScore: 0.4 });
+  const c = t2.seed(frame(W, H, [{ x: 40, y: 40, s: 18 }]), 49, 49);
+  for (let i = 0; i < 3; i++) t2.step(frame(W, H, []));
+  const state1 = c.state;
+  t2.step(frame(W, H, [{ x: 40, y: 40, s: 18 }]));
+  ok('track coasts then re-acquires', (state1 === 'coasting' || state1 === 'lost') && c.state === 'active', `${state1} -> ${c.state}`);
+
+  // motion candidates find the moving block
+  const m1 = frame(W, H, [{ x: 100, y: 60, s: 20 }]);
+  const m2 = frame(W, H, [{ x: 140, y: 60, s: 20 }]);
+  const cands = TR.motionCandidates(m2, m1, { threshold: 20, minArea: 80 });
+  ok('motion candidates detect the moved block', cands.length >= 1, `${cands.length} blobs`);
+}
+
+/* ---------- 7. events ---------- */
+{
+  const frames = [];
+  // player A has the ball, then B (same team) -> pass candidate
+  for (let i = 0; i < 30; i++) {
+    const t = i * 0.2;
+    frames.push({
+      t,
+      pos: { a: [30, 34, 0.9], b: [45, 30, 0.9], c: [60, 40, 0.9] },
+      ball: i < 15 ? [30.5, 34, 0.9] : [45.5, 30, 0.9],
+    });
+  }
+  const track = { fps: 5, players: [{ id: 'a', team: 'A' }, { id: 'b', team: 'A' }, { id: 'c', team: 'A' }], frames };
+  const derived = EV.deriveEvents(track);
+  ok('derived a pass candidate', derived.some(e => e.type === 'pass'), `${derived.length} events`);
+  ok('derived events are marked as candidates', derived.every(e => e.source === 'derived' && e.conf > 0 && e.conf <= 1));
+
+  const sum = EV.summarise([
+    { type: 'pass', playerId: 'a', team: 'A', status: 'confirmed' },
+    { type: 'pass', playerId: 'a', team: 'A', status: 'confirmed' },
+    { type: 'pass_fail', playerId: 'b', team: 'A', status: 'confirmed' },
+    { type: 'goal', playerId: 'a', team: 'A', status: 'confirmed' },
+    { type: 'shot', playerId: 'b', team: 'A', status: 'candidate', source: 'derived' },
+    { type: 'pass', playerId: 'c', team: 'B', status: 'rejected' },
+  ]);
+  near('pass accuracy 2/3', sum.passAccuracy, 66.7, 0.1, '%');
+  ok('rejected events excluded', sum.total === 5, `total=${sum.total}`);
+  ok('candidates counted separately', sum.candidates === 1);
+  ok('all 24 event types have groups', Object.values(EV.EVENT_TYPES).every(v => v.group && v.name));
+}
+
+/* ---------- 8. analyst + rating ---------- */
+{
+  const events = [
+    ...Array.from({ length: 20 }, () => ({ type: 'pass', playerId: 'p1', status: 'confirmed' })),
+    { type: 'pass_fail', playerId: 'p1', status: 'confirmed' },
+    { type: 'key_pass', playerId: 'p1', status: 'confirmed' },
+    { type: 'goal', playerId: 'p1', status: 'confirmed' },
+    { type: 'recovery', playerId: 'p1', status: 'confirmed' },
+  ];
+  const r = AN.ratePlayer({ events, physical: { distance: 10200, sprints: 14, maxSpeed: 31.5 } });
+  ok('strong player rates highly', r.ok && r.rating >= 6.8, `rating=${r.rating}`);
+  const weak = AN.ratePlayer({ events: [
+    ...Array.from({ length: 12 }, () => ({ type: 'pass_fail', playerId: 'p9', status: 'confirmed' })),
+    ...Array.from({ length: 6 }, () => ({ type: 'loss', playerId: 'p9', status: 'confirmed' })),
+    { type: 'pass', playerId: 'p9', status: 'confirmed' },
+  ], physical: { distance: 5200, sprints: 1, maxSpeed: 21 } });
+  ok('weak performance rates low', weak.ok && weak.rating < 5, `rating=${weak.rating}`);
+  ok('rating carries reasons', r.reasons.length >= 3);
+  ok('thin data is refused', !AN.ratePlayer({ events: [{ type: 'loss' }], physical: null }).ok);
+  const mid = AN.ratePlayer({ events, physical: null });
+  ok('missing physical data is named', mid.missing.some(m => m.includes('تتبع')), mid.missing.join('|'));
+
+  const ctx = {
+    match: { home: 'أ', away: 'ب' }, players: [{ id: 'p1', name: 'محمد' }, { id: 'p2', name: 'أحمد' }],
+    events, physical: { perPlayer: { t1: { distance: 10200, maxSpeed: 31.5, sprints: 14, marginPct: 8, halves: { first: { distance: 5200 }, second: { distance: 5000 } } } }, team: {} },
+    summary: EV.summarise(events), pressing: { ok: false }, occupancy: { coveragePct: 61, cellsUsed: 100, cellsTotal: 1802, third: { def: 20, mid: 45, att: 35 }, channels: [10, 20, 40, 20, 10] },
+    shape: { ok: true, shape: '4-3-3', gaps: [18, 22], blockHeight: 52 }, teamKey: 'A',
+  };
+  const q1 = AN.answer('من أكثر اللاعبين فقداً للكرة؟', { ...ctx, events: [...events, { type: 'loss', playerId: 'p2', status: 'confirmed' }] });
+  ok('intent: losses answered with names', q1.text.includes('أحمد'), q1.text.slice(0, 40));
+  const q2 = AN.answer('ما أكبر نقاط ضعف الفريق؟', ctx);
+  ok('intent: weaknesses cites numbers', q2.ok && q2.text.length > 20);
+  const q3 = AN.answer('ما أفضل لاعب؟', ctx);
+  ok('intent: best player gives rating', q3.text.includes('/10'));
+  const q4 = AN.answer('كيف الضغط؟', { ...ctx, pressing: { ok: false } });
+  ok('missing data is admitted, not invented', !q4.ok && q4.missing.length > 0);
+}
+
+/* ---------- 9. reports ---------- */
+{
+  const rep = RP.buildReport({
+    match: { home: 'الأهلي', away: 'الزمالك', date: '2026-12-04', competition: 'الدوري' },
+    team: { name: 'الأهلي' },
+    players: [{ id: 'p1', name: 'محمد', position: 'مهاجم', trackId: 'tr1' }],
+    events: [{ type: 'pass', playerId: 'p1', t: 12, status: 'confirmed', source: 'manual', x: 50, y: 30, team: 'A' },
+             { type: 'shot', playerId: 'p1', t: 33, status: 'candidate', source: 'derived', x: 90, y: 34, team: 'A' }],
+    physical: { perPlayer: { tr1: { distance: 9000, maxSpeed: 31, sprints: 10, marginPct: 12, coverage: 0.9, distanceByBand: { walk: 2000, jog: 3000, run: 2000, hsr: 1500, sprint: 500 } } }, team: { A: { distance: 9000, sprints: 10, margin: 12 } } },
+    shape: { ok: true, shape: '4-3-3', width: 40, depth: 35, compactness: 14, blockHeight: 52 },
+    occupancy: { coveragePct: 60, third: { def: 20, mid: 40, att: 40 } },
+    summary: { total: 1, passAccuracy: 88, shots: 1, goals: 0, candidates: 1 },
+    pressing: { ok: false }, calib: { rms: 0.7 },
+  });
+  const html = RP.reportHTML(rep);
+  ok('report html contains the player', html.includes('محمد'));
+  ok('report html contains the honesty note', html.includes('حدود التقرير'));
+  ok('report excludes unconfirmed candidates from counts', rep.events.length === 1);
+  const csv = RP.eventsCSV(rep);
+  ok('csv has BOM + header', csv.startsWith('\uFEFF') && csv.includes('الوقت'));
+  ok('json export parses', (() => { try { JSON.parse(RP.reportJSON(rep)); return true; } catch { return false; } })());
+}
+
+/* ---------- 10. integrations ---------- */
+{
+  const rows = INT.SEED;
+  ok('registry is non-trivial', rows.length > 50, `${rows.length} rows`);
+  ok('every row has a valid status', rows.every(r => INT.STATUSES[r.status]));
+  ok('every row has a valid category', rows.every(r => INT.CATEGORIES.some(c => c.id === r.category)));
+  ok('nothing is "active" without being integrated', rows.filter(r => r.status === 'active').every(r => r.integrated === true));
+  ok('all 20 categories covered', new Set(rows.map(r => r.category)).size === 20);
+  ok('no invented doc links', rows.every(r => r.link === null || typeof r.link === 'string'));
+}
+
+/* ---------- 11. UI regressions (modal actions, video duration, canvas mapping) ---------- */
+{
+  const UI = await import('../js/ui.js');
+  const VV = await import('../js/views-video.js');
+
+  // modal action must not close the dialog before an async handler has finished reading fields
+  {
+    const order = [];
+    await UI.runModalAction(async () => { await new Promise(r => setTimeout(r, 20)); order.push('handler-done'); }, () => order.push('closed'));
+    ok('modal action closes after async handler settles', order.join(',') === 'handler-done,closed', order.join(','));
+  }
+  {
+    let closed = false;
+    const r = await UI.runModalAction(async () => false, () => { closed = true; });
+    ok('modal action stays open when the handler returns false', r === false && closed === false);
+  }
+  {
+    let closed = false;
+    const orig = console.error; console.error = () => {};
+    const r = await UI.runModalAction(async () => { throw new Error('boom'); }, () => { closed = true; });
+    console.error = orig;
+    ok('a throwing handler keeps the dialog open instead of vanishing', r === false && closed === false);
+  }
+
+  // video duration: recorders that write no duration metadata report Infinity
+  {
+    const d = await VV.videoDuration({ duration: 8.4 });
+    near('finite duration is returned as-is', d, 8.4, 1e-9);
+  }
+  {
+    let ct = 0, dur = Infinity, fired = false;
+    const v = {
+      get duration() { return dur; },
+      get currentTime() { return ct; },
+      set currentTime(x) { ct = x; if (x > 1e100 && !fired) { fired = true; dur = 8.4; setTimeout(() => v._fire('durationchange'), 0); } },
+      _ls: {}, addEventListener(n, fn) { (this._ls[n] ||= []).push(fn); }, _fire(n) { (this._ls[n] || []).forEach(f => f()); },
+    };
+    const d = await VV.videoDuration(v);
+    near('Infinity duration is resolved by seeking past the end', d, 8.4, 1e-9);
+    ok('resolver rewinds to the previous position', ct === 0, `currentTime ${ct}`);
+  }
+  {
+    const v = { duration: Infinity, currentTime: 0, addEventListener() {} };
+    const d = await VV.videoDuration(v);
+    ok('unreadable duration returns 0 rather than Infinity', d === 0, `got ${d}`);
+  }
+
+  // canvas mapping: a hidden panel has zero size and must never produce a seed
+  {
+    const p = VV.canvasPoint(50, 60, { left: 0, top: 0, width: 100, height: 50 }, 960, 540);
+    near('canvas mapping scales x to video pixels', p.x, 480, 1e-6);
+    near('canvas mapping scales y to video pixels', p.y, 648, 1e-6);
+    ok('a zero-size canvas yields no point', VV.canvasPoint(10, 10, { left: 0, top: 0, width: 0, height: 0 }, 960, 540) === null);
+  }
+}
+
+/* ---------- 12. phases of play, transitions, second balls ---------- */
+{
+  // 20 frames at 0.5s: A holds for 5s, a 1s loose ball, B holds for 4s.
+  const players = [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }];
+  const frames = [];
+  for (let i = 0; i < 10; i++) frames.push({ t: i * 0.5, pos: { a1: [10, 34, 0.9], b1: [90, 34, 0.9] }, ball: [10.5, 34, 0.9] });
+  for (let i = 10; i < 12; i++) frames.push({ t: i * 0.5, pos: { a1: [40, 34, 0.9], b1: [60, 34, 0.9] }, ball: [50, 34, 0.9] });
+  for (let i = 12; i < 20; i++) frames.push({ t: i * 0.5, pos: { a1: [10, 34, 0.9], b1: [90, 34, 0.9] }, ball: [90.5, 34, 0.9] });
+  const track = { players, frames };
+
+  const runs = PH.possessionRuns(track);
+  ok('possession runs found for both teams', runs.runs.length === 2, `${runs.runs.length} runs`);
+  near('possession share for A is computed from real time', runs.share.A, 56.3, 0.2, '%');
+  ok('coverage reports the loose stretch', runs.coverage > 80 && runs.coverage < 100, `${runs.coverage}%`);
+
+  const tr = PH.transitions(track);
+  ok('one turnover detected', tr.count === 1, `${tr.count}`);
+  ok('turnover is credited to the team that won the ball', tr.transitions[0].to === 'B', tr.transitions[0].to);
+  ok('turnover records how long the new team held the ball', tr.transitions[0].heldSeconds >= 2, `${tr.transitions[0].heldSeconds}s`);
+
+  // a touch that is lost again within 2s is a deflection, not a turnover
+  {
+    const f2 = [];
+    for (let i = 0; i < 10; i++) f2.push({ t: i * 0.5, pos: { a1: [10, 34, 0.9], b1: [90, 34, 0.9] }, ball: [10.5, 34, 0.9] });
+    for (let i = 10; i < 12; i++) f2.push({ t: i * 0.5, pos: { a1: [10, 34, 0.9], b1: [90, 34, 0.9] }, ball: [90.5, 34, 0.9] });
+    for (let i = 12; i < 20; i++) f2.push({ t: i * 0.5, pos: { a1: [10, 34, 0.9], b1: [90, 34, 0.9] }, ball: [10.5, 34, 0.9] });
+    const t2 = PH.transitions({ players, frames: f2 });
+    ok('a 1s touch by the other team is not a turnover', t2.count === 0, `${t2.count}`);
+    ok('the rejected change is reported, not hidden', t2.unconfirmed === 1, `${t2.unconfirmed}`);
+  }
+
+  // a pass between two teammates continues the same team spell
+  {
+    const ps = [{ id: 'a1', team: 'A' }, { id: 'a2', team: 'A' }, { id: 'b1', team: 'B' }];
+    const f3 = [];
+    for (let i = 0; i < 6; i++) f3.push({ t: i * 0.5, pos: { a1: [30, 34, 0.9], a2: [36, 34, 0.9], b1: [80, 34, 0.9] }, ball: [30.3, 34, 0.9] });
+    for (let i = 6; i < 12; i++) f3.push({ t: i * 0.5, pos: { a1: [30, 34, 0.9], a2: [36, 34, 0.9], b1: [80, 34, 0.9] }, ball: [36.2, 34, 0.9] });
+    const t3 = PH.teamRuns({ players: ps, frames: f3 });
+    ok('a pass between teammates is one team spell', t3.runs.length === 1, `${t3.runs.length} runs`);
+    const per = PH.possessionRuns({ players: ps, frames: f3 });
+    ok('per-player runs still show the two carriers', per.runs.length === 2, `${per.runs.length} runs`);
+  }
+
+  // the third of the pitch is weighted by time, not sampled at one frame
+  {
+    const f4 = [];
+    for (let i = 0; i < 10; i++) f4.push({ t: i * 0.5, pos: { a1: [15, 34, 0.9] }, ball: [15.2, 34, 0.9] });
+    for (let i = 10; i < 14; i++) f4.push({ t: i * 0.5, pos: { a1: [95, 34, 0.9] }, ball: [95.2, 34, 0.9] });
+    const p4 = PH.phases({ players: [{ id: 'a1', team: 'A' }], frames: f4 }, { length: 105, width: 68 });
+    ok('phase third is the weighted dominant third', p4.phases[0].third === 'defensive', p4.phases[0].third);
+    ok('phase reports the time split across thirds', p4.phases[0].thirdPct.defensive > 60 && p4.phases[0].thirdPct.final > 20, JSON.stringify(p4.phases[0].thirdPct));
+  }
+
+  const sb = PH.secondBalls(track);
+  ok('the loose ball is counted as a second ball', sb.count === 1, `${sb.count}`);
+  ok('second ball credited to the team that picked it up', sb.secondBalls[0].to === 'B', sb.secondBalls[0].to);
+  ok('second ball is labelled a tracking read, not a verified duel', /تتبع/.test(sb.note));
+
+  // a loose ball with no long ball before it is not a second ball
+  {
+    const f5 = [];
+    for (let i = 0; i < 8; i++) f5.push({ t: i * 0.5, pos: { a1: [10, 34, 0.9], b1: [90, 34, 0.9] }, ball: [50, 34, 0.9] });
+    for (let i = 8; i < 14; i++) f5.push({ t: i * 0.5, pos: { a1: [10, 34, 0.9], b1: [90, 34, 0.9] }, ball: [90.2, 34, 0.9] });
+    const s5 = PH.secondBalls({ players, frames: f5 });
+    ok('a loose ball with no preceding long ball is not a second ball', s5.count === 0, `${s5.count}`);
+  }
+
+  const rep = PH.phaseReport({ players, frames: [] }, { length: 105, width: 68 });
+  ok('an empty track says so instead of inventing numbers', rep.notes.length === 1 && rep.share === null && rep.transitionCount === 0);
+  ok('a third is never guessed from a missing x', PH.thirdOf(null, 105) === null);
+}
+
+/* ---------- 13. report pack: xlsx + pptx packages ---------- */
+{
+  const known = OX.crc32(new TextEncoder().encode('hello'));
+  ok('crc32 matches the reference value for "hello"', known === 0x3610a686, known.toString(16));
+
+  const zip = OX.zipStore([{ name: 'a.txt', data: 'hello' }, { name: 'b/c.txt', data: 'x' }]);
+  const sig = new DataView(zip.buffer).getUint32(0, true);
+  ok('zip starts with a local file header', sig === 0x04034b50, sig.toString(16));
+  const entries = new DataView(zip.buffer).getUint16(zip.length - 22 + 10, true);
+  ok('zip end-of-directory reports both entries', entries === 2, `${entries}`);
+
+  const xlsx = OX.buildXLSX({ sheets: [{ name: 'الأحداث', rows: [['الوقت', 'اللاعب'], [12.5, 'أحمد']] }] });
+  ok('xlsx is a non-trivial package', xlsx.length > 1000, `${xlsx.length} bytes`);
+  const asText = new TextDecoder().decode(xlsx);
+  ok('xlsx carries the sheet name', asText.includes('الأحداث'));
+  ok('xlsx writes text cells as inline strings', asText.includes('inlineStr') && asText.includes('اللاعب'));
+  ok('xlsx writes numbers as numeric cells', /<v>12\.5<\/v>/.test(asText));
+
+  const pptx = OX.buildPPTX({ slides: [{ title: 'تقرير', bullets: ['حيازة 67.5%'] }, { title: 'المراحل', bullets: [] }] });
+  ok('pptx is a non-trivial package', pptx.length > 3000, `${pptx.length} bytes`);
+  const pText = new TextDecoder().decode(pptx);
+  ok('pptx has one part per slide', (pText.match(/ppt\/slides\/slide\d+\.xml/g) ?? []).length >= 2);
+  ok('pptx slides carry their bullets', pText.includes('حيازة 67.5%'));
+
+  // the report pack is built from the same report object as the HTML
+  const players = [{ id: 'p1', name: 'أحمد', position: 'GK', trackId: 't1' }, { id: 'p2', name: 'محمد', position: 'CB' }];
+  const match = { home: 'الأهلي', away: 'الزمالك', date: '2026-12-01' };
+  const events = [{ id: 'e1', t: 65, type: 'pass', playerId: 'p1', status: 'confirmed', x: 30, y: 20, team: 'A' }];
+  const rep = RP.buildReport({
+    match, team: { name: 'الأهلي' }, players, events, physical: null, shape: null,
+    occupancy: null, summary: { total: 1, passAccuracy: 88, candidates: 0 }, pressing: null,
+    calib: { rms: 1.2 }, phases: PH.phaseReport({ players: [{ id: 'a1', team: 'A' }], frames: [] }, { length: 105, width: 68 }),
+  });
+  const sheets = RP.workbookSheets(rep);
+  ok('workbook has the four core sheets', sheets.length >= 4, `${sheets.length}`);
+  ok('workbook events sheet has a header row', sheets.find(x => x.name === 'الأحداث').rows[0][0] === 'الثانية');
+  ok('workbook player sheet carries the player name', JSON.stringify(sheets).includes('أحمد'));
+  const deck = RP.deckSlides(rep);
+  ok('deck has a closing slide about limits', deck.some(s => /لا يقوله/.test(s.title)));
+  ok('deck mentions the calibration error', JSON.stringify(deck).includes('1.2'));
+  ok('buildWorkbook returns bytes', RP.buildWorkbook(rep).length > 1000);
+  ok('buildDeck returns bytes', RP.buildDeck(rep).length > 3000);
+}
+
+/* ---------- 14. coach dashboard alerts ---------- */
+{
+  const none = CO.coachAlerts({});
+  ok('no match produces one clear alert', none.length === 1 && /مباراة/.test(none[0].text), `${none.length}`);
+
+  const missing = CO.coachAlerts({ match: { id: 'm1' }, events: [], players: [] });
+  ok('missing calibration is flagged as blocking', missing.some(a => a.level === 'bad' && /معايرة/.test(a.text)));
+  ok('missing video is flagged', missing.some(a => /فيديو/.test(a.text)));
+  ok('no events is flagged', missing.some(a => /أحداث مؤكدة/.test(a.text)));
+
+  const good = CO.coachAlerts({
+    match: { id: 'm1' }, video: { id: 'v' }, calib: { rms: 1.1 }, track: { frames: new Array(100) },
+    players: [{ id: 'p1', trackId: 't1' }], events: [{ id: 'e', status: 'confirmed' }],
+    summary: { candidates: 0 }, physical: { team: { A: { margin: 12 } } },
+    phases: { coverage: 96 }, reports: [{ id: 'r' }],
+  });
+  ok('a complete match produces no alerts', good.length === 0, good.map(a => a.text).join(' | '));
+
+  const rough = CO.coachAlerts({
+    match: { id: 'm1' }, video: { id: 'v' }, calib: { rms: 5 }, track: { frames: new Array(100) },
+    players: [{ id: 'p1', trackId: 't1' }], events: [{ id: 'e', status: 'confirmed' }],
+    summary: { candidates: 3 }, physical: { team: { A: { margin: 31 } } },
+    phases: { coverage: 55 }, reports: [],
+  });
+  ok('a rough calibration is flagged, not hidden', rough.some(a => /خطأ المعايرة/.test(a.text)));
+  ok('a high measurement margin is flagged', rough.some(a => /هامش خطأ القياس البدني/.test(a.text)));
+  ok('low ball coverage is flagged', rough.some(a => /55%/.test(a.text)));
+  ok('candidate events are surfaced', rough.some(a => /3 حدث مرشح/.test(a.text)));
+}
+
+/* ---------- 15. analyst answers the phase question with timestamps ---------- */
+{
+  const players = [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }];
+  const frames = [];
+  for (let i = 0; i < 12; i++) frames.push({ t: i * 0.5, pos: { a1: [20, 34, 0.9], b1: [80, 34, 0.9] }, ball: [20.4, 34, 0.9] });
+  for (let i = 12; i < 24; i++) frames.push({ t: i * 0.5, pos: { a1: [20, 34, 0.9], b1: [80, 34, 0.9] }, ball: [80.4, 34, 0.9] });
+  const pr = PH.phaseReport({ players, frames }, { length: 105, width: 68 });
+  const a = AN.answer('ما مراحل اللعب والتحولات؟', { match: { home: 'أ', away: 'ب' }, phases: pr });
+  ok('phase answer is built from the track', a.ok === true && /مراحل اللعب/.test(a.text));
+  ok('phase answer carries timestamps', a.evidence.some(e => typeof e.t === 'number'));
+  ok('phase answer reports the turnover', /التحولات: 1/.test(a.text), a.text.replace(/\n/g, ' | '));
+  const noTrack = AN.answer('ما مراحل اللعب؟', { match: { home: 'أ', away: 'ب' }, phases: null });
+  ok('phase question without a track says what is missing', noTrack.ok === false && noTrack.missing.length > 0);
+}
+
+/* ---------- 16. pass / shot / goal engines (both sides of every rule) ---------- */
+{
+  const D = { length: 105, width: 68 };
+  const fwd = EE.classifyPass({ x: 40, y: 34 }, { x: 60, y: 34 }, D, { attackDir: 1 });
+  ok('forward 20 m pass is forward + medium + progressive', fwd.ok && fwd.dir === 'forward' && fwd.size === 'medium' && fwd.progressive === true, JSON.stringify(fwd.categories));
+  ok('forward pass from own half is not in the final third', fwd.finalThird === false);
+  const back = EE.classifyPass({ x: 60, y: 34 }, { x: 52, y: 30 }, D, { attackDir: 1 });
+  ok('backward pass is backward and never progressive', back.dir === 'backward' && back.progressive === false, back.evidence);
+  const lat = EE.classifyPass({ x: 50, y: 34 }, { x: 50, y: 40 }, D, { attackDir: 1 });
+  ok('6 m sideways pass is lateral + short', lat.dir === 'lateral' && lat.size === 'short', lat.evidence);
+  const long = EE.classifyPass({ x: 20, y: 34 }, { x: 65, y: 34 }, D, { attackDir: 1 });
+  ok('45 m pass is long', long.size === 'long' && long.length === 45, `len=${long.length}`);
+  const cross = EE.classifyPass({ x: 85, y: 4 }, { x: 100, y: 30 }, D, { attackDir: 1 });
+  ok('wide ball into the box is a cross', cross.cross === true && cross.intoBox === true, cross.evidence);
+  const notCross = EE.classifyPass({ x: 85, y: 34 }, { x: 100, y: 30 }, D, { attackDir: 1 });
+  ok('central ball into the box is not a cross', notCross.cross === false, notCross.evidence);
+  const thru = EE.classifyPass({ x: 60, y: 34 }, { x: 78, y: 34 }, D, { attackDir: 1, defendersLine: 70 });
+  ok('pass behind the defensive line in the middle is a through ball', thru.through === true, thru.evidence);
+  const notThru = EE.classifyPass({ x: 60, y: 34 }, { x: 65, y: 34 }, D, { attackDir: 1, defendersLine: 70 });
+  ok('pass that stays in front of the line is not a through ball', notThru.through === false);
+  const keyP = EE.classifyPass({ x: 80, y: 34 }, { x: 92, y: 34 }, D, { attackDir: 1, shotWithin: 6 });
+  ok('pass followed by a shot within 10 s is a key pass', keyP.key === true);
+  const notKey = EE.classifyPass({ x: 80, y: 34 }, { x: 92, y: 34 }, D, { attackDir: 1, shotWithin: 25 });
+  ok('pass followed by a shot after 25 s is not a key pass', notKey.key === false);
+  const degenerate = EE.classifyPass({ x: 50, y: 34 }, { x: 50, y: 34 }, D, {});
+  ok('a zero-length pass is rejected, not classified', degenerate.ok === false && !!degenerate.reason);
+
+  const ballFrames = pts => pts.map(([t, x, y], i) => ({ t, ball: [x, y, 0.9], pos: i === pts.length - 1 ? { d1: [x, y, 0.9] } : {} }));
+  const onTarget = EE.detectShots(ballFrames([[0, 95, 34], [0.1, 98, 34], [0.2, 101, 34], [0.3, 104, 34], [0.4, 105.5, 34]]), D, { attackDir: 1 });
+  ok('fast ball between the posts is a shot on target', onTarget.length === 1 && onTarget[0].outcome === 'on_target', JSON.stringify(onTarget.map(s => s.outcome)));
+  const offTarget = EE.detectShots(ballFrames([[0, 95, 34], [0.1, 98, 35.35], [0.2, 101, 36.7], [0.3, 104, 38.05], [0.4, 105.5, 38.5]]), D, { attackDir: 1 });
+  ok('fast ball wide of the posts is a shot off target', offTarget.length === 1 && offTarget[0].outcome === 'off_target', JSON.stringify(offTarget.map(s => s.outcome)));
+  const slow = EE.detectShots(ballFrames([[0, 95, 34], [0.5, 97.5, 34], [1, 100, 34]]), D, { attackDir: 1 });
+  ok('a rolled ball at 5 m/s is not a shot', slow.length === 0, `got ${slow.length}`);
+  const blockedFrames = ballFrames([[0, 95, 34], [0.1, 98, 34], [0.2, 99, 34], [0.3, 99.1, 34]]);
+  blockedFrames[3].pos = { d1: [99.0, 34, 0.9] };
+  const blocked = EE.detectShots(blockedFrames, D, { attackDir: 1, players: [{ id: 'd1', team: 'B' }], shooterTeam: 'A' });
+  ok('shot stopped by an opponent is blocked', blocked.length === 1 && blocked[0].outcome === 'blocked', JSON.stringify(blocked.map(s => s.outcome)));
+  const savedShot = EE.detectShots(blockedFrames, D, { attackDir: 1, players: [{ id: 'd1', team: 'A' }], shooterTeam: 'A' });
+  ok('shot stopped by a teammate is not reported as blocked', savedShot.length === 1 && savedShot[0].outcome !== 'blocked', JSON.stringify(savedShot.map(s => s.outcome)));
+
+  const goalIn = EE.detectGoals(ballFrames([[0, 100, 34], [0.1, 104, 34], [0.2, 106, 34]]), D, { attackDir: 1 });
+  ok('ball crossing between the posts is a goal candidate that needs confirmation', goalIn.goal === true && goalIn.needsConfirmation === true);
+  const goalOut = EE.detectGoals(ballFrames([[0, 100, 34], [0.1, 104, 40], [0.2, 106, 44]]), D, { attackDir: 1 });
+  ok('ball crossing the goal line outside the posts is not a goal', goalOut.goal === false && /برة القائمين/.test(goalOut.reason), goalOut.reason);
+  const noCross = EE.detectGoals(ballFrames([[0, 60, 34], [0.1, 62, 34]]), D, { attackDir: 1 });
+  ok('ball that never reaches the goal line is not a goal', noCross.goal === false);
+}
+
+/* ---------- 17. the engines are wired into deriveEvents ---------- */
+{
+  const players = [{ id: 'a1', team: 'A' }, { id: 'a2', team: 'A' }];
+  const frames = [];
+  for (let i = 0; i < 6; i++) frames.push({ t: i * 0.5, pos: { a1: [40.5, 34, 0.9], a2: [60.5, 34, 0.9] }, ball: [40.4, 34, 0.9] });
+  for (let i = 6; i < 12; i++) frames.push({ t: i * 0.5, pos: { a1: [40.5, 34, 0.9], a2: [60.5, 34, 0.9] }, ball: [60.4, 34, 0.9] });
+  const evs = EV.deriveEvents({ players, frames, fps: 2 }, { length: 105, width: 68 });
+  const pass = evs.find(e => e.type === 'pass' || e.type === 'key_pass' || e.type === 'cross');
+  ok('a same-team possession change becomes a pass event', !!pass, `events=${evs.length}`);
+  ok('the pass carries its engine classification', !!pass && !!pass.pass && Array.isArray(pass.categories), JSON.stringify(pass?.categories));
+  ok('a 20 m forward pass is classified forward', !!pass && pass.pass.dir === 'forward', pass?.evidence ?? '');
+  ok('the pass evidence names the assumed attacking direction', !!pass && /اتجاه الهجوم/.test(pass.evidence), pass?.evidence ?? '');
+
+  const backFrames = [];
+  for (let i = 0; i < 6; i++) backFrames.push({ t: i * 0.5, pos: { a1: [40.5, 34, 0.9], a2: [36.5, 34, 0.9] }, ball: [40.4, 34, 0.9] });
+  for (let i = 6; i < 12; i++) backFrames.push({ t: i * 0.5, pos: { a1: [40.5, 34, 0.9], a2: [36.5, 34, 0.9] }, ball: [36.4, 34, 0.9] });
+  const backEvs = EV.deriveEvents({ players, frames: backFrames, fps: 2 }, { length: 105, width: 68 });
+  const backPass = backEvs.find(e => e.type === 'pass' || e.type === 'key_pass' || e.type === 'cross');
+  ok('a 4 m backward pass is classified backward, not forward', !!backPass && backPass.pass.dir === 'backward', backPass?.evidence ?? '');
+  ok('a backward pass is never progressive', !!backPass && backPass.pass.progressive === false);
+}
+
+/* ---------- 18. dribble, defensive actions, chance linking (both sides) ---------- */
+{
+  const D = { length: 105, width: 68 };
+  const mkFrames = (steps, posFn, ballFn) => steps.map((t, i) => ({ t, pos: posFn(i), ball: ballFn(i) }));
+  const steps = [0, 0.5, 1, 1.5, 2];
+
+  const beatFrames = mkFrames(steps,
+    i => ({ a1: [60 + 3 * i, 34, 0.9], b1: [62, 34, 0.9] }),
+    i => [60 + 3 * i, 34, 0.9]);
+  const beat = EE.detectDribbles(beatFrames, D, { attackDir: 1, players: [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }] });
+  ok('carrier going past a close opponent is a successful dribble', beat.length === 1 && beat[0].type === 'dribble', JSON.stringify(beat.map(e => e.type)));
+
+  const farFrames = mkFrames(steps,
+    i => ({ a1: [60 + 3 * i, 34, 0.9], b1: [68, 34, 0.9] }),
+    i => [60 + 3 * i, 34, 0.9]);
+  const far = EE.detectDribbles(farFrames, D, { attackDir: 1, players: [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }] });
+  ok('carrying the ball with no opponent near is not a dribble', far.length === 0, `got ${far.length}`);
+
+  const stuckFrames = mkFrames(steps,
+    i => ({ a1: [60 + 0.6 * i, 34, 0.9], b1: [63, 34, 0.9] }),
+    i => [60 + 0.6 * i, 34, 0.9]);
+  const stuck = EE.detectDribbles(stuckFrames, D, { attackDir: 1, players: [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }] });
+  ok('failed attempt to beat an opponent is a failed dribble', stuck.length === 1 && stuck[0].type === 'dribble_fail', JSON.stringify(stuck.map(e => e.type)));
+
+  const tackleFrames = [
+    { t: 0, pos: { a1: [50, 34, 0.9], b1: [50.8, 34, 0.9] }, ball: [50, 34, 0.9] },
+    { t: 0.5, pos: { a1: [50, 34, 0.9], b1: [50.8, 34, 0.9] }, ball: [50, 34, 0.9] },
+    { t: 1.0, pos: { a1: [50, 34, 0.9], b1: [50.8, 34, 0.9] }, ball: [50.7, 34, 0.9] },
+    { t: 1.5, pos: { a1: [50, 34, 0.9], b1: [50.8, 34, 0.9] }, ball: [50.8, 34, 0.9] },
+  ];
+  const def = EE.detectDefensiveActions(tackleFrames, D, { attackDir: 1, players: [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }] });
+  ok('possession won 0.8 m away is a tackle', def.some(e => e.type === 'tackle'), JSON.stringify(def.map(e => e.type)));
+  ok('the other side of the same change is a loss for the carrier', def.some(e => e.type === 'loss' && e.playerId === 'a1'));
+
+  const recoveryFrames = [
+    { t: 0, pos: { a1: [50, 34, 0.9], b1: [62, 34, 0.9] }, ball: [50, 34, 0.9] },
+    { t: 0.5, pos: { a1: [50, 34, 0.9], b1: [62, 34, 0.9] }, ball: [50, 34, 0.9] },
+    { t: 1.0, pos: { a1: [50, 34, 0.9], b1: [62, 34, 0.9] }, ball: [62, 34, 0.9] },
+    { t: 1.5, pos: { a1: [50, 34, 0.9], b1: [62, 34, 0.9] }, ball: [62, 34, 0.9] },
+  ];
+  const rec = EE.detectDefensiveActions(recoveryFrames, D, { attackDir: 1, players: [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }] });
+  ok('a change far from the passer is a recovery, not a tackle', rec.some(e => e.type === 'recovery') && !rec.some(e => e.type === 'tackle'), JSON.stringify(rec.map(e => e.type)));
+
+  const chanceEvents = [
+    { type: 'pass', t: 10, team: 'A', evidence: 'تمريرة' },
+    { type: 'shot', t: 16, team: 'A', x: 95, y: 34 },
+  ];
+  const linked = EE.linkChances(chanceEvents, { window: 10 });
+  ok('pass followed by a shot within 10 s becomes a key pass', linked.length === 1 && linked[0].type === 'key_pass' && linked[0].keyPass === true, JSON.stringify(linked.map(e => e.type)));
+  const noLink = EE.linkChances([{ type: 'pass', t: 10, team: 'A', evidence: 'تمريرة' }, { type: 'shot', t: 25, team: 'A', x: 95, y: 34 }], { window: 10 });
+  ok('pass whose shot comes 15 s later is not a key pass', noLink.length === 0, `got ${noLink.length}`);
+  const otherTeam = EE.linkChances([{ type: 'pass', t: 10, team: 'A', evidence: 'تمريرة' }, { type: 'shot', t: 14, team: 'B', x: 95, y: 34 }], { window: 10 });
+  ok('shot by the other team does not turn a pass into a key pass', otherTeam.length === 0);
+}
+
+/* ---------- 19. dribble + defensive actions are wired into deriveEvents ---------- */
+{
+  const players = [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }];
+  const mk = (dx) => [0, 0.5, 1, 1.5, 2].map((t, i) => ({
+    t, pos: { a1: [30 + dx * i, 34, 0.9], b1: [32, 34, 0.9] }, ball: [30 + dx * i, 34, 0.9],
+  }));
+  const evs = EV.deriveEvents({ players, frames: mk(3), fps: 2 }, { length: 105, width: 68 });
+  ok('a carrier beating a defender shows up as a dribble event', evs.some(e => e.type === 'dribble'), JSON.stringify(evs.map(e => e.type)));
+  const still = EV.deriveEvents({ players, frames: mk(0.5), fps: 2 }, { length: 105, width: 68 });
+  ok('a slow carry with no beaten defender is not a dribble event', !still.some(e => e.type === 'dribble'), JSON.stringify(still.map(e => e.type)));
+}
+
+/* ---------- 20. video quality check (coverage, both sides) ---------- */
+{
+  const good = QC.qualityFromSamples(Array.from({ length: 12 }, (_, i) => ({ t: i, persons: 18 + (i % 4), ball: i < 10, ms: 450 })));
+  ok('a clip with a full set of players and a visible ball passes', good.verdict === 'good' && good.usable === true, JSON.stringify(good.persons));
+  ok('a passing clip carries no complaint reasons', good.reasons.length === 0);
+
+  const broadcast = QC.qualityFromSamples(Array.from({ length: 32 }, (_, i) => ({ t: i * 0.2, persons: i === 0 ? 6 : 4, ball: i === 0, ms: 489 })));
+  ok('the real broadcast clip is called unusable, not usable', broadcast.verdict === 'weak' && broadcast.usable === false, JSON.stringify(broadcast.persons));
+  ok('the weak verdict names both causes', broadcast.reasons.length === 2 && broadcast.reasons.some(r => /الكرة/.test(r)) && broadcast.reasons.some(r => /لاعب/.test(r)), broadcast.reasons.join(' | '));
+  ok('the quality text never claims accuracy', !/دقة المواضع|خطأ الموضع/.test(QC.qualityText(broadcast)));
+
+  const partial = QC.qualityFromSamples(Array.from({ length: 12 }, (_, i) => ({ t: i, persons: 9, ball: i < 4 })));
+  ok('a clip with some players but a patchy ball is partial, not good', partial.verdict === 'partial' && partial.usable === true, partial.verdict);
+  const empty = QC.qualityFromSamples([]);
+  ok('no sampled frames returns an honest failure, not a pass', empty.ok === false && !!empty.reason);
+}
+
+/* ---------- 21. ground-truth labelling and gates (both sides) ---------- */
+{
+  const times = GT.sampleTimes(60, 5);
+  ok('sampling 5 frames from a 60 s clip gives 5 increasing times inside the clip', times.length === 5 && times[0] > 0 && times[4] < 60 && times.every((t, i) => i === 0 || t > times[i - 1]), JSON.stringify(times));
+
+  const one = GT.consolidateFrame({ t: 1, detected: [{}, {}, {}, {}, {}], removed: [0], added: [{}] });
+  ok('truth = detected - removed + added', one.truth === 5 && one.kept === 4 && one.removed === 1 && one.added === 1, JSON.stringify(one));
+
+  const good = GT.scoreLabels(Array.from({ length: 10 }, (_, i) => ({ t: i, detected: [{}, {}, {}, {}, {}], removed: [], added: [], ball: { x: 1, y: 2 }, ballDetected: true })));
+  ok('a detector that matches the labels everywhere passes every gate', good.pass === true && good.playerRecall === 1 && good.precision === 1 && good.ballRecall === 1, JSON.stringify(good.fails));
+
+  const falsePos = GT.scoreLabels(Array.from({ length: 10 }, () => ({ detected: [{}, {}, {}, {}, {}], removed: [0, 1], added: [], ball: { x: 1, y: 2 }, ballDetected: true })));
+  ok('removing 2 of 5 boxes per frame fails the precision gate', falsePos.pass === false && falsePos.precision < 0.8, `precision=${falsePos.precision}`);
+
+  const misses = GT.scoreLabels(Array.from({ length: 10 }, () => ({ detected: [{}, {}, {}], removed: [], added: [{}, {}, {}], ball: { x: 1, y: 2 }, ballDetected: true })));
+  ok('three missed players per frame fails the recall gate', misses.pass === false && misses.playerRecall === 0.5, `recall=${misses.playerRecall}`);
+
+  const weakBall = GT.scoreLabels(Array.from({ length: 10 }, () => ({ detected: [{}, {}, {}, {}, {}], removed: [], added: [], ball: { x: 1, y: 2 }, ballDetected: false })));
+  ok('a ball the detector never finds fails the ball gate', weakBall.pass === false && weakBall.ballRecall === 0);
+
+  const empty = GT.scoreLabels([]);
+  ok('no labelled frames is an honest failure, not a pass', empty.ok === false && !!empty.reason);
+  ok('the summary text names the gates when they fail', /تحت البوابات/.test(GT.groundTruthText(falsePos)), GT.groundTruthText(falsePos));
+}
+
+/* ---------- event heat (manual path) ---------- */
+{
+  const evs = [
+    { type: 'pass', x: 30, y: 20, t: 10, status: 'confirmed' },
+    { type: 'goal', x: 90, y: 34, t: 70, status: 'confirmed' },
+    { type: 'shot', x: 80, y: 30, t: 72, status: 'confirmed' },
+  ];
+  const all = EH.eventPoints(evs);
+  ok('placed events become pitch points', all.points.length === 3, `points=${all.points.length}`);
+  ok('a goal weighs more than a pass', all.points[1].w === 3 && all.points[0].w === 1, `w=${all.points[0].w}/${all.points[1].w}`);
+  const th = EH.eventThirds(all.points);
+  ok('thirds are weighted shares of the placed events', th.def === 16.7 && th.mid === 0 && th.att === 83.3, JSON.stringify(th));
+  const mid = EH.eventThirds([{ x: 50, y: 30, w: 1 }]);
+  ok('a point at midfield lands in the middle third', mid.mid === 100 && mid.att === 0, JSON.stringify(mid));
+  const nullPos = EH.eventPoints([{ type: 'pass', x: null, y: 20, t: 1 }]);
+  ok('a null coordinate is missing, not zero', nullPos.points.length === 0 && nullPos.skip.noPos === 1, JSON.stringify(nullPos.skip));
+
+  const noPos = EH.eventPoints([{ type: 'pass', x: null, y: null, t: 5 }, { type: 'goal', t: 6 }]);
+  ok('an event with no pitch position yields no point', noPos.points.length === 0 && noPos.skip.noPos === 2, JSON.stringify(noPos.skip));
+
+  const off = EH.eventPoints([{ type: 'pass', x: 140, y: 20, t: 5 }, { type: 'pass', x: 40, y: -9, t: 6 }]);
+  ok('points outside the pitch are rejected, not clamped', off.points.length === 0 && off.skip.offPitch === 2, JSON.stringify(off.skip));
+
+  const halfOk = EH.eventPoints(evs, { half: 'first', halfBreak: 45 });
+  const half2 = EH.eventPoints(evs, { half: 'second', halfBreak: 45 });
+  ok('half filter keeps only that half', halfOk.points.length === 1 && half2.points.length === 2, `${halfOk.points.length}/${half2.points.length}`);
+
+  const noBreak = EH.eventPoints(evs, { half: 'first' });
+  ok('without a half break the split fails instead of guessing', noBreak.points.length === 0 && noBreak.skip.noHalfBreak === 3, JSON.stringify(noBreak.skip));
+
+  const team = EH.eventPoints([{ type: 'pass', x: 20, y: 20, t: 1, team: 'A' }, { type: 'pass', x: 30, y: 30, t: 2, team: 'B' }], { team: 'A' });
+  ok('team filter keeps one side', team.points.length === 1 && team.skip.team === 1, JSON.stringify(team.skip));
+
+  const rejected = EH.eventPoints([{ type: 'pass', x: 20, y: 20, t: 1, status: 'rejected' }]);
+  ok('rejected events stay off the map', rejected.points.length === 0 && rejected.skip.rejected === 1, JSON.stringify(rejected.skip));
+
+  const none = EH.eventPoints([]);
+  ok('no events is an empty map, not a fake one', none.points.length === 0 && none.total === 0);
+}
+
+/* ---------- report spatial block (manual events) ---------- */
+{
+  const evs = [
+    { type: 'goal', t: 10, x: 90, y: 34, status: 'confirmed', posSource: 'tap', source: 'manual' },
+    { type: 'pass', t: 20, x: null, y: null, status: 'confirmed', posSource: null, source: 'manual' },
+    { type: 'shot', t: 30, x: 80, y: 30, status: 'candidate', posSource: 'tap', source: 'manual' },
+  ];
+  const rep = RP.buildReport({ match: { pitch: { length: 105, width: 68 } }, team: { name: 'T' }, players: [], events: evs, physical: null, shape: null, occupancy: null, summary: {}, pressing: null, calib: null });
+  ok('report counts only placed confirmed events', rep.eventSpatial.placed === 1 && rep.eventSpatial.unplaced === 1 && rep.eventSpatial.total === 2, JSON.stringify(rep.eventSpatial));
+  ok('report says the position came from a tap', rep.eventSpatial.tapPlaced === 1 && rep.eventSpatial.trackPlaced === 0, JSON.stringify(rep.eventSpatial));
+  ok('report thirds follow the placed events', rep.eventSpatial.thirds.att === 100, JSON.stringify(rep.eventSpatial.thirds));
+  const html = RP.reportHTML(rep);
+  ok('the html report carries the spatial block', /توزيع الأحداث على الملعب/.test(html) && /من غير مكان/.test(html));
+  const csv = RP.eventsCSV(rep);
+  ok('csv names where the position came from', csv.includes('مكان_الحدث') && csv.includes('نقرة على الفيديو'), '');
+  const json = JSON.parse(RP.reportJSON(rep));
+  ok('json export carries the spatial summary', !!json.eventSpatial && json.eventSpatial.placed === 1);
+  const emptyRep = RP.buildReport({ match: {}, team: {}, players: [], events: [], summary: {} });
+  ok('no events means no spatial block, not zeros', emptyRep.eventSpatial === null && /مفيش توزيع مكاني/.test(RP.reportHTML(emptyRep)));
+
+  const withPass = RP.buildReport({ match: { pitch: { length: 105, width: 68 } }, team: {}, players: [], summary: {},
+    events: [{ type: 'pass', t: 5, x: 20, y: 30, x2: 50, y2: 30, status: 'confirmed', posSource: 'tap' },
+             { type: 'pass', t: 8, x: 40, y: 30, status: 'confirmed', posSource: 'tap' }] });
+  ok('the report counts passes with a full path', withPass.eventSpatial.passes.withEnd === 1 && withPass.eventSpatial.passes.noEnd === 1, JSON.stringify(withPass.eventSpatial.passes));
+  ok('the report states the average pass length', withPass.eventSpatial.passes.avgLength === 30, String(withPass.eventSpatial.passes.avgLength));
+  ok('the csv carries the pass end point', /x_الوصول/.test(RP.eventsCSV(withPass)) && RP.eventsCSV(withPass).includes(',50,30,'));
+  const noPass = RP.buildReport({ match: {}, team: {}, players: [], summary: {}, events: [{ type: 'shot', t: 5, x: 80, y: 30, status: 'confirmed' }] });
+  ok('a match with no passes reports none, not a fake average', noPass.eventSpatial.passes.withEnd === 0 && noPass.eventSpatial.passes.avgLength === null, JSON.stringify(noPass.eventSpatial.passes));
+}
+
+/* ---------- pass segments (two-tap manual passes) ---------- */
+{
+  const evs = [
+    { type: 'pass', x: 20, y: 30, x2: 50, y2: 30, t: 5, status: 'confirmed' },
+    { type: 'key_pass', x: 50, y: 30, x2: 90, y2: 34, t: 9, status: 'confirmed' },
+    { type: 'pass', x: 20, y: 10, t: 12, status: 'confirmed' },
+    { type: 'shot', x: 80, y: 30, x2: 100, y2: 34, t: 15, status: 'confirmed' },
+    { type: 'pass', x: 20, y: 10, x2: 200, y2: 34, t: 18, status: 'confirmed' },
+    { type: 'pass', x: 20, y: 10, x2: null, y2: null, t: 20, status: 'confirmed' },
+    { type: 'pass', x: 20, y: 10, x2: 40, y2: 20, t: 22, status: 'rejected' },
+  ];
+  const r = EH.passSegments(evs);
+  ok('only passes with both ends become segments', r.segments.length === 2, `segments=${r.segments.length}`);
+  ok('a pass without an end is counted as missing its end', r.skip.noEnd === 2, JSON.stringify(r.skip));
+  ok('a shot is not a pass segment', r.skip.type === 1, JSON.stringify(r.skip));
+  ok('an end point outside the pitch drops the segment', r.skip.offPitch === 1, JSON.stringify(r.skip));
+  ok('a rejected pass draws nothing', r.skip.rejected === 1, JSON.stringify(r.skip));
+  near('segment length is the real distance in metres', r.segments[0].length, 30, 0.001, 'm');
+  const none = EH.passSegments([]);
+  ok('no events means no segments', none.segments.length === 0 && none.total === 0);
+}
+
+/* ---------- player patch tracking (tap → follow) ---------- */
+{
+  const W = 200, H = 120;
+  // A real player is textured, so the test player is textured too: a striped
+  // shirt on a noisy pitch. A flat patch is refused by the tracker on purpose.
+  const mkFrame = (bx, by, withBlock = true) => {
+    const g = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) g[y * W + x] = 0.18 + 0.04 * Math.sin(x * 0.7) * Math.cos(y * 0.5);
+    if (withBlock) for (let y = by; y < by + 30; y++) for (let x = bx; x < bx + 20; x++) {
+      g[y * W + x] = (Math.floor((x - bx) / 4) % 2 === 0 ? 0.9 : 0.35) + 0.02 * Math.sin(y);
+    }
+    return { gray: g, w: W, h: H };
+  };
+  const frames = [];
+  for (let i = 0; i < 10; i++) frames.push({ ...mkFrame(50 + i * 5, 40), t: i / 25 });
+
+  const r = PT.trackPlayer(frames, { x: 50, y: 40, w: 20, h: 30 });
+  ok('the tap starts a track with no loss', r.lostAt === null && r.steps.length === 10, JSON.stringify({ lostAt: r.lostAt, n: r.steps.length, reason: r.reason }));
+  const last = r.steps.at(-1).box;
+  ok('the track follows the moving player', Math.abs(last.x - 95) <= 2 && Math.abs(last.y - 40) <= 2, `last=${last.x},${last.y}`);
+  ok('every step stays above the match floor', r.steps.every(s => s.score >= 0.5), r.steps.map(s => s.score).join(','));
+  near('path length equals the real movement', PT.pathLength(r.steps), 45, 4, 'px');
+
+  const gone = frames.slice(0, 4).concat([{ ...mkFrame(0, 0, false), t: 0.2 }, { ...mkFrame(0, 0, false), t: 0.24 }]);
+  const lost = PT.trackPlayer(gone, { x: 50, y: 40, w: 20, h: 30 });
+  ok('a player who leaves the frame is reported lost, not invented', lost.lostAt === 4 && lost.steps[4].lost === true, JSON.stringify({ lostAt: lost.lostAt, score: lost.steps[4].score }));
+
+  const flatFrame = { gray: new Float32Array(W * H).fill(0.3), w: W, h: H, t: 0 };
+  const flat = PT.trackPlayer([flatFrame, flatFrame], { x: 10, y: 10, w: 20, h: 20 });
+  ok('tapping a flat area refuses to track', flat.steps.length === 0 && !!flat.reason, flat.reason ?? '');
+
+  const distractor = [];
+  for (let i = 0; i < 5; i++) {
+    const f = mkFrame(50 + i * 3, 40);
+    for (let y = 40; y < 70; y++) for (let x = 150; x < 170; x++) f.gray[y * W + x] = (Math.floor((x - 150) / 3) % 2 === 0 ? 0.95 : 0.3);
+    distractor.push({ ...f, t: i / 25 });
+  }
+  const dr = PT.trackPlayer(distractor, { x: 50, y: 40, w: 20, h: 30 }, { radius: 12 });
+  ok('a second player far away does not steal the track', dr.steps.length === 5 && dr.steps.at(-1).box.x < 100, `x=${dr.steps.at(-1)?.box.x}`);
+}
+
+/* ---------- colour identity (tap → follow, any resolution) ---------- */
+{
+  const W = 160, H = 100;
+  const mk = (bx, by, other) => {
+    const rgba = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      rgba[i] = 40; rgba[i+1] = 140; rgba[i+2] = 50; rgba[i+3] = 255;   // grass
+    }
+    for (let y = by; y < by + 30; y++) for (let x = bx; x < bx + 14; x++) {
+      const i = (y * W + x) * 4; rgba[i] = 210; rgba[i+1] = 40; rgba[i+2] = 45; rgba[i+3] = 255; // red shirt
+    }
+    if (other) for (let y = by; y < by + 30; y++) for (let x = 120; x < 134; x++) {
+      const i = (y * W + x) * 4; rgba[i] = 45; rgba[i+1] = 70; rgba[i+2] = 200; rgba[i+3] = 255; // blue player
+    }
+    return rgba;
+  };
+  const f0 = mk(30, 40, true);
+  const key = PT.colorKey(f0, W, H, { x: 30, y: 40, w: 14, h: 30 });
+  ok('the tap gives a shirt colour, not grass', key && key.r > 150 && key.g < 90, JSON.stringify(key));
+  const mask = PT.colorMask(f0, W, H, key, 60);
+  ok('the colour mask finds the shirt and ignores grass', mask.reduce((a, b) => a + b, 0) > 300 && mask.reduce((a, b) => a + b, 0) < 14 * 30 + 60, String(mask.reduce((a,b)=>a+b,0)));
+
+  let box = { x: 30, y: 40, w: 14, h: 30 };
+  let lostAt = null;
+  for (let i = 1; i <= 12; i++) {
+    const f = mk(30 + i * 6, 40, true);
+    const r = PT.trackColorStep(f, W, H, box, key, { radius: 40 });
+    box = r.box;
+    if (r.lost && lostAt == null) lostAt = i;
+  }
+  ok('colour tracking follows the red player past a blue one', lostAt === null && Math.abs(box.x - (30 + 72)) <= 4, `x=${box.x} lost=${lostAt}`);
+
+  const fGone = mk(0, 0, true);
+  const rGone = PT.trackColorStep(fGone, W, H, { x: 30, y: 40, w: 14, h: 30 }, key, { radius: 20, refScore: 0.95 });
+  ok('a player out of frame is reported lost by colour too', rGone.lost === true && rGone.score < 0.18, JSON.stringify(rGone));
+
+  // The identity gate: a same-kit team-mate must never inherit the track.
+  const near = PT.trackColorStep(mk(40, 40, true), W, H, { x: 30, y: 40, w: 14, h: 30 }, key, { radius: 40, refScore: 0.95 });
+  ok('a player who moves a short way keeps the track', near.lost === false && near.reason === 'held', JSON.stringify(near));
+  const far = PT.trackColorStep(mk(120, 40, false), W, H, { x: 30, y: 40, w: 14, h: 30 }, key, { radius: 110, refScore: 0.95 });
+  ok('a team-mate a body length away is refused as a jump, not followed', far.lost === true && far.reason === 'jump' && far.box.x > 100, JSON.stringify(far));
+  // Crossing gate: direction and depth, the two cheap identity cues at 360p.
+  const keepGoing = PT.identityOk({ x: 30, y: 40, w: 14, h: 30 }, { x: 38, y: 40, w: 14, h: 30 }, 0.9,
+    { refScore: 0.95, vel: { x: 6, y: 0 }, prevExtent: { h: 28 }, extent: { h: 29 } });
+  ok('a player running the same way keeps the track', keepGoing.ok === true, JSON.stringify(keepGoing));
+  const reversed = PT.identityOk({ x: 30, y: 40, w: 14, h: 30 }, { x: 22, y: 40, w: 14, h: 30 }, 0.9,
+    { refScore: 0.95, vel: { x: 6, y: 0 }, prevExtent: { h: 28 }, extent: { h: 28 } });
+  ok('a window that reverses direction is refused as a swap', reversed.ok === false && reversed.reason === 'reversed', JSON.stringify(reversed));
+  const resized = PT.identityOk({ x: 30, y: 40, w: 14, h: 30 }, { x: 33, y: 40, w: 14, h: 30 }, 0.9,
+    { refScore: 0.95, vel: { x: 3, y: 0 }, prevExtent: { h: 28 }, extent: { h: 48 } });
+  ok('a window that suddenly doubled in height is refused as a swap', resized.ok === false && resized.reason === 'resized', JSON.stringify(resized));
+  const thin = PT.identityOk({ x: 30, y: 40, w: 14, h: 30 }, { x: 32, y: 42, w: 14, h: 30 }, 0.2, { refScore: 0.95 });
+  ok('a window that lost most of its shirt colour is refused', thin.ok === false && thin.reason === 'faded', JSON.stringify(thin));
+}
+
+/* ---------- tracked path in metres (calibration + camera pan) ---------- */
+{
+  const MATH = await import('../js/core/math.js');
+  // A pitch rectangle seen in perspective: 40 m x 30 m, drawn as a trapezoid.
+  const img = [{ x: 100, y: 300 }, { x: 540, y: 300 }, { x: 420, y: 120 }, { x: 220, y: 120 }];
+  const pitch = [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 30 }, { x: 0, y: 30 }];
+  const cal = MATH.homographyDLT(img, pitch);
+  const H = cal.H;
+  ok('a pitch calibration builds a homography', cal.ok === true && !!H, JSON.stringify({ ok: cal.ok, rms: cal.rms }));
+  const feetAt = (x, y) => MATH.applyH(H, { x, y });
+
+  // Player walks 100 px along the goal line: expected distance comes from the
+  // calibration itself, so the check is against geometry, not against my eye.
+  const a = feetAt(200, 300), b = feetAt(300, 300);
+  const want = Math.hypot(b.x - a.x, b.y - a.y);
+  const walk = [];
+  for (let i = 0; i <= 10; i++) walk.push({ x: 200 + i * 10 - 7, y: 275, w: 15, h: 25, lost: false });
+  const m1 = PT.trackMetres(walk, H);
+  near('a 100 px walk along the goal line measures what the calibration says', m1.metres, want, 0.3, ' m');
+
+  // Same player, still standing, camera pans 20 px per frame: raw pixels say he
+  // ran 200 px, the compensation must say he barely moved.
+  const pan = [];
+  for (let i = 0; i <= 10; i++) pan.push({ x: 200 + i * 20 - 7, y: 275, w: 15, h: 25, lost: false, shift: { dx: 20, dy: 0 } });
+  const m2 = PT.trackMetres(pan, H);
+  const raw = PT.trackMetres(pan.map(p => ({ ...p, shift: null })), H);
+  ok('a panning camera does not turn into a run once compensated', m2.metres < 0.5, `compensated ${round(m2.metres)} m`);
+  ok('without compensation the same pan would be reported as a run', raw.metres > 5, `uncompensated ${round(raw.metres)} m`);
+
+  // A lost stretch must break the path, not jump across it.
+  const broken = [...walk.slice(0, 5), { x: 500, y: 275, w: 15, h: 25, lost: true }, ...walk.slice(6)];
+  const m3 = PT.trackMetres(broken, H);
+  ok('a lost frame breaks the path instead of jumping the gap', m3.gaps >= 1 && m3.metres < m1.metres, JSON.stringify({ gaps: m3.gaps, m: round(m3.metres), full: round(m1.metres) }));
+  ok('no calibration gives no number, not a fake one', PT.trackMetres(walk, null).metres === null);
+  // Uncertainty is reported, not hidden: held frames never add distance and
+  // the frames right after a gap are marked, because that is where a swap hides.
+  const withGap = PT.trackMetres(broken, H, { fps: 12 });
+  ok('uncertain frames are counted and turned into seconds', withGap.uncertain >= 4 && withGap.uncertainSeconds > 0, JSON.stringify({ u: withGap.uncertain, s: withGap.uncertainSeconds }));
+  const clean = PT.trackMetres(walk, H, { fps: 12 });
+  ok('a clean track reports no gaps and no uncertainty', clean.gaps === 0 && clean.uncertain === 0 && clean.uncertainSeconds === 0, JSON.stringify({ g: clean.gaps, u: clean.uncertain }));
+  ok('a held box adds no distance at all', clean.metres >= withGap.metres, `${round(clean.metres)} vs ${round(withGap.metres)}`);
+
+}
+
+/* ---------- the match title shown on screen ---------- */
+{
+  const UI = await import('../js/ui.js');
+  ok('both team names make the title', UI.matchTitle({ home: 'الأهلي', away: 'الزمالك' }) === 'الأهلي × الزمالك');
+  ok('a match with no teams falls back to its own name', UI.matchTitle({ name: 'ماتش ٣٦٠p' }) === 'ماتش ٣٦٠p');
+  ok('a match with nothing still gets a label, never undefined', UI.matchTitle({}) === 'مباراة' && !/undefined/.test(UI.matchTitle({})));
+  ok('no match says so instead of undefined', UI.matchTitle(null) === 'لا مباراة محددة');
+  ok('a screen can pass its own fallback', UI.matchTitle({}, 'تحليل فيديو') === 'تحليل فيديو');
+}
+
+/* ---------- automatic ball path: tiles, thresholds, no invented positions ---------- */
+{
+  const BT = await import('../js/core/ballpath.js');
+  const r4 = BT.tileRects(960, 540, 2, 2);
+  ok('four tiles cover the frame exactly', r4.length === 4
+     && r4.reduce((a, r) => a + r.w * r.h, 0) === 960 * 540, JSON.stringify(r4.map(r => [r.x, r.y, r.w, r.h])));
+  ok('tiles are half width and half height', r4.every(r => r.w === 480 && r.h === 270));
+  ok('an odd frame size still covers every pixel', BT.tileRects(641, 361, 2, 2).reduce((a, r) => a + r.w * r.h, 0) === 641 * 361);
+  ok('a frame too small to split produces no tiles', BT.tileRects(1, 1, 2, 2).length === 0);
+
+  const merged = BT.mergeBallBoxes([
+    { rect: { x: 0, y: 0 }, boxes: [{ cls: 32, score: 0.2, x: 10, y: 10, w: 4, h: 4 }] },
+    { rect: { x: 480, y: 270 }, boxes: [{ cls: 32, score: 0.6, x: 20, y: 30, w: 6, h: 6 }] },
+  ]);
+  ok('the best ball across tiles wins', merged.score === 0.6);
+  ok('its box is moved back into frame pixels', merged.x === 500 && merged.y === 300 && merged.cx === 503 && merged.cy === 303, JSON.stringify(merged));
+  ok('a person box is never taken for the ball', BT.mergeBallBoxes([{ rect: { x: 0, y: 0 }, boxes: [{ cls: 0, score: 0.9, x: 1, y: 1, w: 2, h: 2 }] }]) === null);
+  ok('no boxes at all gives no ball', BT.mergeBallBoxes([]) === null);
+
+  ok('a confident read is confident', BT.classifyBall(0.30) === 'confident');
+  ok('a weak read is marked unsure, not confident', BT.classifyBall(0.08) === 'unsure');
+  ok('noise is lost', BT.classifyBall(0.01) === 'lost');
+  ok('exactly on the threshold counts as read', BT.classifyBall(BT.BALL_CONF) === 'confident');
+  ok('just under the threshold does not count as read', BT.classifyBall(BT.BALL_CONF - 0.001) === 'unsure');
+  ok('exactly on the low bound is unsure, not lost', BT.classifyBall(BT.BALL_LOW) === 'unsure');
+  ok('just under the low bound is lost', BT.classifyBall(BT.BALL_LOW - 0.001) === 'lost');
+
+  const frames = [
+    { t: 0, score: 0.5, box: { cx: 100, cy: 200, w: 6, h: 6 } },
+    { t: 0.25, score: 0.02, box: null },
+    { t: 0.5, score: 0.09, box: { cx: 120, cy: 210, w: 6, h: 6 } },
+    { t: 0.75, score: 0.4, box: { cx: 130, cy: 220, w: 6, h: 6 } },
+  ];
+  const path = BT.ballPath(frames);
+  ok('a lost frame gets no position at all', path[1].state === 'lost' && path[1].x === null && path[1].y === null);
+  ok('the path keeps one slot per frame', path.length === 4 && path.map(p => p.t).join(',') === '0,0.25,0.5,0.75');
+  ok('an unsure frame keeps its read but says it is unsure', path[2].state === 'unsure' && path[2].x === 120);
+  const sum = BT.ballSummary(frames);
+  ok('the summary counts each state', sum.confident === 2 && sum.unsure === 1 && sum.lost === 1, JSON.stringify(sum));
+  ok('the summary reports the longest confident run', sum.longestRun === 1);
+  ok('all-lost frames give zero confident, never a fake number', BT.ballSummary([{ score: 0 }, { score: 0 }]).confident === 0);
+  ok('the on-screen line names the missing frames', /مفقودة 1/.test(BT.ballSummaryText(sum)));
+}
+
+/* ---------- the measurement harness guards against a fake zero ---------- */
+{
+  const G = await import('./harness/guard.mjs');
+  const threw = fn => { try { fn(); return false; } catch { return true; } };
+  ok('a frame that did not decode is refused', threw(() => G.assertDecodedFrame({ naturalWidth: 0, naturalHeight: 0 }, 'f001')));
+  ok('a decoded frame passes', G.assertDecodedFrame({ naturalWidth: 640, naturalHeight: 360 }).w === 640);
+  ok('a measurement record with pixels passes too', G.assertDecodedFrame({ w: 640, h: 360 }).h === 360);
+  ok('a measurement record with no pixels is refused', threw(() => G.assertDecodedFrame({ w: 0, h: 0 }, 'f001')));
+  const good = Array.from({ length: 65 }, (_, i) => ({ i: i + 1, best: 0.3, w: 640, h: 360 }));
+  ok('65 frames pass the count guard', G.assertFrameCount(good, 65) === 65);
+  ok('64 frames are refused, not reported', threw(() => G.assertFrameCount(good.slice(0, 64), 65)));
+  ok('a frame with no pixels is refused even when the count matches', threw(() => G.assertFrameCount([...good.slice(0, 64), { i: 65, best: 0, w: 0, h: 0 }], 65)));
+  const s = G.summarise(good.map((r, i) => ({ ...r, best: i < 31 ? 0.3 : 0.01 })));
+  ok('the summary counts 31 of 65 at the app threshold', s.counts['0.12'] === 31, JSON.stringify(s.counts));
+  ok('the summary measures the longest run, not the total', s.longestRun === 31 && s.frames === 65);
+}
+
+/* ---------- summary ---------- */
+const failed = results.filter(r => r[0] === 'FAIL');
+for (const [st, name, detail] of results) {
+  if (st === 'FAIL') console.log(`✗ ${name}${detail ? ' — ' + detail : ''}`);
+}
+console.log(`\n${pass} passed, ${fail} failed of ${pass + fail}`);
+process.exit(fail ? 1 : 0);
