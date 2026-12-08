@@ -10,6 +10,7 @@ import { coach } from './views-coach.js';
 import { detect } from './views-detect.js';
 import { access } from './views-access.js';
 import { live } from './views-live.js';
+import { groundtruth } from './views-groundtruth.js';
 
 const ROUTES = {
   home: core.home,
@@ -17,6 +18,7 @@ const ROUTES = {
   matches: core.matches,
   detect,
   live,
+  groundtruth,
   video: vid.video,
   events: vid.events,
   physical: an.physical,
@@ -33,7 +35,7 @@ const ROUTES = {
   settings: core.settings,
 };
 
-const ORDER = ['home', 'coach', 'matches', 'detect', 'live', 'video', 'events', 'physical', 'heat', 'tactical', 'setpiece', 'compare', 'reports', 'analyst', 'teams', 'players', 'integrations', 'access', 'settings'];
+const ORDER = ['home', 'coach', 'matches', 'detect', 'live', 'video', 'groundtruth', 'events', 'physical', 'heat', 'tactical', 'setpiece', 'compare', 'reports', 'analyst', 'teams', 'players', 'integrations', 'access', 'settings'];
 
 let currentView = null;
 
