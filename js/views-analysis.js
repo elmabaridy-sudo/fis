@@ -136,16 +136,25 @@ export const heat = {
         return half === 'first' ? f.t < hb : f.t >= hb;
       });
       const ids = sel === 'team' ? trackPlayers().filter(p => p.team === 'A').map(p => p.id) : [sel];
+      // Only confident positions become heat. A held or lost position is not
+      // evidence of where the player was, so it is dropped and counted.
       const pts = [];
+      let seen = 0;
       for (const f of frames) for (const id of ids) {
         const p = f.pos?.[id];
-        if (p && p[2] > 0.15) pts.push({ x: p[0], y: p[1], w: 1 });
+        if (!p) continue;
+        seen++;
+        if (p[2] > 0.5) pts.push({ x: p[0], y: p[1], w: 1 });
       }
       if (!pts.length) { note.innerHTML = 'لا توجد نقاط في هذه الفترة.'; toast('لا توجد نقاط في هذه الفترة', 'warn'); return; }
       const grid = buildGridFrom(pts);
       drawHeatmap(c, grid, m);
       const st = occupancyStats(grid, dims());
       const ent = spatialEntropy(grid);
+      const dropped = seen - pts.length;
+      note.innerHTML = 'المصدر: التتبع الآلي للإطارات. الخريطة دي زمن احتلال فعلي، '
+        + `وبتحسب النقاط الواثقة بس (ثقة ≥ 0.5): استُخدم ${pts.length} من ${seen} نقطة`
+        + (dropped ? `؛ ${dropped} نقطة منخفضة الثقة (تتبع ضايع أو مثبَّت) مش محسوبة في الخريطة.` : '؛ مفيش نقطة منخفضة الثقة اتشالت.');
       $('#heatStats', root).innerHTML =
         kpi('نقاط متتبعة', pts.length) + kpi('تغطية المساحة', st.coveragePct + '%') +
         kpi('الثلث الهجومي', st.third.att + '%') + kpi('انتشار (Entropy)', ent);
