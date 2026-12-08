@@ -1,7 +1,7 @@
 // FIS application shell: boot, routing, navigation.
 import * as db from './db.js';
 import { state, boot as bootState, loadMatch } from './state.js';
-import { $, toast } from './ui.js';
+import { $, toast, matchTitle } from './ui.js';
 import { seedIntegrations } from './integrations.js';
 import * as core from './views.js';
 import * as vid from './views-video.js';
@@ -61,7 +61,7 @@ async function renderRoute() {
 function updateChip() {
   const chip = $('#matchChip');
   if (!chip) return;
-  chip.textContent = state.match ? `${state.match.home} × ${state.match.away}` : 'لا مباراة محددة';
+  chip.textContent = matchTitle(state.match);
   chip.onclick = () => { location.hash = '#/matches'; };
 }
 
