@@ -133,7 +133,24 @@ export class Tracker {
   seed(img, x, y, opts = {}) {
     const ps = opts.kind === 'ball' ? this.ballPatch : (opts.patchSize ?? this.patchSize);
     const patch = extractPatch(img, x, y, ps, ps);
-    const tr = new Track({ x, y, dt: this.dt, patch, kind: opts.kind ?? 'player', label: opts.label ?? null });
+    const tr = new Track({ x, y, dt: this.dt, patch, kind: opts.kind // FIS in-browser tracking engine.
+      //
+      // Honest scope: this is a real computer-vision tracker (normalised cross
+      // correlation template matching + constant-velocity Kalman prediction +
+      // occlusion coasting and re-acquisition + kit-colour team classification),
+      // run frame by frame on the device. It is NOT a trained multi-object detector:
+      // the analyst seeds each player (or the auto-seed pass proposes candidates from
+      // motion), and identity is then maintained by the tracker. A trained
+      // detector+ByteTrack pipeline needs a GPU server - see docs/CV-PIPELINE.md.
+      
+      import { KalmanCV, clamp } from './core/math.js';
+    
+    // ---------- image helpers (work on {data, width, height} RGBA or gray) ----------
+    export function toGray(img) {
+        if (img.gray) return img;
+            const { data, width, height } = img;
+        const g = new Float32Array(width * height);
+        for (let i = 0,?? 'player', label: opts.label ?? null });
     tr.kit = opts.kind === 'ball' ? null : kitSample(img, x, y, ps);
     this.tracks.push(tr);
     return tr;
