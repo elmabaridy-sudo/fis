@@ -11,6 +11,7 @@ import { estimateMotion } from './core/cammotion.js';
 import { Detector } from './core/yolo.js';
 import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
+import { colorKey, colorMask, blobExtent, trackColorStep } from './core/playertrack.js';
 
 const allow = async (perm, action) => {
   try { await requirePerm(perm, action); return true; }
@@ -107,6 +108,7 @@ export const video = {
 
       <div class="row" style="margin-top:12px;gap:6px">
         <button class="tab active" data-panel="calib">1) معايرة الملعب</button>
+        <button class="tab" data-panel="ptrack">2) تتبع لاعب</button>
         <button class="tab" data-panel="track">2) التتبع</button>
         <button class="tab" data-panel="preview">3) المعاينة</button>
       </div>
@@ -162,6 +164,19 @@ export const video = {
           <span class="badge" id="qBadge" style="display:none"></span>
         </div>
         <p class="muted small" id="qLine" style="margin-top:6px">فحص الجودة بيمشي على ١٢ إطار من المقطع ويقول الكشف شاف إيه فعلًا — تغطية، مش دقة.</p>
+      </div>
+
+      <div id="panel-ptrack" class="card" style="margin-top:10px;display:none">
+        <h3>تتبع لاعب من نقرة</h3>
+        <p class="muted small">دوس على اللاعب في الفيديو تحت. التطبيق ياخد لون قميصه ويتتبعه لوحده. لو فقد الهوية بيقول «ضاع» عند الإطار ومش بيقفز لزميل بنفس اللون.</p>
+        <div class="row">
+          <label class="field">مدة التتبع (ث)<input id="ptDur" type="number" value="6" min="2" max="20"></label>
+          <label class="field">إطارات/ث<select id="ptFps"><option value="8">8</option><option value="12" selected>12</option><option value="25">25</option></select></label>
+          <span class="spacer"></span>
+          <button class="btn small danger" id="ptStop" style="display:none">إيقاف</button>
+        </div>
+        <p class="small" id="ptStatus">لسه مفيش لاعب متحدد.</p>
+        <p class="muted small" style="margin-top:4px">الخطوة دي بتحتاج معايرة الملعب عشان تحوّل الحركة لمترات؛ من غير معايرة بتقيس المسار بالبكسل بس.</p>
         ${state.calib ? '' : '<p class="warnbox" style="margin-top:8px">التتبع يحتاج معايرة أولًا لتحويل المواضع إلى أمتار.</p>'}
         ${state.track ? `<p class="okbox" style="margin-top:8px">يوجد تتبع محفوظ: ${state.track.frames.length} إطار · ${state.track.players.length} هوية · ${timeFmt(state.track.frames.at(-1)?.t ?? 0)}</p>` : ''}
       </div>
@@ -627,6 +642,92 @@ export const video = {
       const g = toGray(img);
       return { gray: g.gray, rgba: img.data, width: w, height: h };
     }
+
+    /* ---- tap a player on the video and follow him ---- */
+    let ptRun = null;
+    const ptStatus = (msg, kind) => {
+      const n = $('#ptStatus', root); if (!n) return;
+      n.textContent = msg;
+      n.style.color = kind === 'bad' ? '#ff8a80' : (kind === 'ok' ? '#3ddc97' : '');
+    };
+    async function frameRGBA(t) {
+      if (t != null) await seek(videoEl, t);
+      ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
+      const img = ctx.getImageData(0, 0, canvasEl.width, canvasEl.height);
+      return { rgba: img.data, w: canvasEl.width, h: canvasEl.height };
+    }
+    async function pickAndTrack(px, py) {
+      if (ptRun) return;
+      if (!ctx) { ptStatus('الفيديو لسه مش جاهز.', 'bad'); return; }
+      const fps = Number($('#ptFps', root)?.value) || 12;
+      const dur = Math.max(2, Math.min(20, Number($('#ptDur', root)?.value) || 6));
+      const t0 = videoEl.currentTime;
+      const f0 = await frameRGBA(t0);
+      const boxH = Math.max(8, Math.round(f0.h * 0.08));
+      const boxW = Math.max(4, Math.round(boxH * 0.5));
+      let box = { x: Math.round(px - boxW / 2), y: Math.round(py - boxH / 2), w: boxW, h: boxH };
+      const key = colorKey(f0.rgba, f0.w, f0.h, box);
+      if (!key || key.samples < 20) { ptStatus('مفيش لون قميص واضح تحت النقرة — دوس على نص اللاعب.', 'bad'); return; }
+      const m0 = colorMask(f0.rgba, f0.w, f0.h, key);
+      const ext0 = blobExtent(m0, f0.w, f0.h, box);
+      if (ext0 && ext0.h >= 8) box = { x: ext0.x, y: ext0.y, w: ext0.w, h: ext0.h };
+      let c0 = 0;
+      for (let y = box.y; y < box.y + box.h; y++) for (let x = box.x; x < box.x + box.w; x++) if (m0[y * f0.w + x]) c0++;
+      const refScore = c0 / (box.w * box.h);
+      const H = state.calib?.H ?? null;
+      const ov = $('#overlay', root);
+      const oc = ov?.getContext('2d');
+      const kx = ov ? ov.width / f0.w : 1, ky = ov ? ov.height / f0.h : 1;
+      const drawBox = (b, lost) => {
+        if (!oc) return;
+        oc.clearRect(0, 0, ov.width, ov.height);
+        oc.strokeStyle = lost ? '#ff5252' : '#3ddc97'; oc.lineWidth = 2;
+        oc.strokeRect(b.x * kx, b.y * ky, b.w * kx, b.h * ky);
+      };
+      ptRun = { stop: false };
+      const total = Math.round(dur * fps);
+      let vel = { x: 0, y: 0 }, prevExt = ext0, lostRun = 0, lost = 0, firstLost = null, conf = 0, dist = 0, prevFeet = null;
+      const stopBtn = $('#ptStop', root); if (stopBtn) stopBtn.style.display = '';
+      ptStatus(`بيتتبع… 0 من ${total} إطار`);
+      for (let i = 1; i <= total; i++) {
+        if (ptRun.stop || cancelRun) break;
+        const f = await frameRGBA(t0 + i / fps);
+        const pred = { x: box.x + box.w / 2 + vel.x, y: box.y + box.h / 2 + vel.y };
+        const r = trackColorStep(f.rgba, f.w, f.h, box, key, { pred, refScore, vel, prevExtent: prevExt });
+        if (!r.lost) {
+          const dx = r.cx - (box.x + box.w / 2), dy = r.cy - (box.y + box.h / 2);
+          vel = { x: 0.6 * vel.x + 0.4 * dx, y: 0.6 * vel.y + 0.4 * dy };
+          if (H) {
+            const feet = applyH(H, { x: r.box.x + r.box.w / 2, y: r.box.y + r.box.h });
+            if (feet && prevFeet) dist += Math.hypot(feet.x - prevFeet.x, feet.y - prevFeet.y);
+            if (feet) prevFeet = feet;
+          }
+          box = { ...r.box }; if (r.extent) prevExt = r.extent;
+          lostRun = 0; conf++;
+          drawBox(box, false);
+        } else {
+          lost++; if (firstLost == null) firstLost = i; lostRun++; vel = { x: 0, y: 0 };
+          drawBox(box, true);
+          if (lostRun > 3) break;
+        }
+        ptStatus(`بيتتبع… ${i} من ${total} إطار · واثق ${conf} · ضاع ${lost}`);
+      }
+      const firstLostT = firstLost == null ? null : (t0 + firstLost / fps).toFixed(2);
+      const metres = H ? `${fmt(dist, 1)} م` : 'مش محسوبة (محتاج معايرة الملعب)';
+      ptStatus(`اتتبع ${(conf / fps).toFixed(1)} ثانية · واثق ${conf} إطار · ضاع ${lost} إطار`
+        + (firstLostT ? ` · أول فقد عند الثانية ${firstLostT}` : ' · مفيش فقد')
+        + ` · المسافة ${metres}`, lost > conf ? 'bad' : 'ok');
+      if (stopBtn) stopBtn.style.display = 'none';
+      ptRun = null;
+    }
+    videoEl?.addEventListener('pointerdown', (e) => {
+      if (ptRun || !canvasEl || !canvasEl.width) return;
+      const r = videoEl.getBoundingClientRect();
+      const x = (e.clientX - r.left) / r.width * canvasEl.width;
+      const y = (e.clientY - r.top) / r.height * canvasEl.height;
+      pickAndTrack(x, y).catch(err => { ptStatus('التتبع اتوقف: ' + err.message, 'bad'); ptRun = null; });
+    });
+    $('#ptStop', root)?.addEventListener('click', () => { if (ptRun) ptRun.stop = true; });
 
     function drawOverlay() {
       const ov = $('#overlay', root);
