@@ -341,6 +341,7 @@ export const video = {
       if (!H?.ok) return;
       await db.put('calibrations', {
         matchId: state.matchId, H: H.H, rms: H.rms, imagePoints: calibPts,
+        canvas: { w: canvasEl.width, h: canvasEl.height },
         pitchPoints: presetPoints.map(p => ({ x: p.x, y: p.y })), preset: $('#preset', root).value,
         canvas: { w: canvasEl.width, h: canvasEl.height }, createdAt: new Date().toISOString(),
       });
@@ -806,7 +807,8 @@ export const events = {
 
       ${state.video ? `<div class="video-wrap" style="margin-top:10px"><video id="vid2" controls playsinline preload="metadata"></video></div>
         <div class="row" style="margin-top:6px"><span class="badge mono" id="tNow2">00:00</span>
-        <span class="muted small">اضغط على نوع الحدث في اللحظة نفسها.</span></div>` :
+        <span class="muted small">اضغط على نوع الحدث في اللحظة نفسها.</span></div>
+        <p class="muted small" id="evPosHint">اضغط على مكان الحدث في الفيديو عشان يتسجّل موقعه على الملعب من غير أي تتبع${state.calib ? '' : ' — محتاج معايرة الملعب الأول'}.</p>` :
         `<div class="warnbox" style="margin-top:10px">لا يوجد فيديو لهذه المباراة — يمكنك تسجيل الأحداث بالوقت يدويًا لكن بدون تثبيت على الفيديو.</div>`}
 
       <div class="card" style="margin-top:10px">
@@ -857,6 +859,24 @@ export const events = {
         if (document.activeElement?.id !== 'evTime') $('#evTime').value = v.currentTime.toFixed(1);
       });
     }
+    // Position from a tap on the frame: the calibration maps the click straight
+    // into pitch metres, so a manual event lands on the maps with no tracking.
+    let evPos = null;
+    if (v && state.video) {
+      const hint = $('#evPosHint', root);
+      v.addEventListener('click', e => {
+        if (!state.calib?.H) { if (hint) hint.textContent = 'المعايرة مطلوبة قبل ما تحدّد مكان الحدث على الملعب.'; return; }
+        const r = v.getBoundingClientRect();
+        const cw = state.calib.canvas?.w || v.videoWidth || r.width;
+        const ch = state.calib.canvas?.h || v.videoHeight || r.height;
+        const px = (e.clientX - r.left) * (cw / r.width);
+        const py = (e.clientY - r.top) * (ch / r.height);
+        const p = applyH(state.calib.H, { x: px, y: py });
+        if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) { if (hint) hint.textContent = 'النقطة دي مش على الملعب — جرّب جوّه الخطوط.'; return; }
+        evPos = { x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100 };
+        if (hint) hint.textContent = `مكان الحدث: ${evPos.x.toFixed(1)} × ${evPos.y.toFixed(1)} م — هيتسجّل مع الحدث الجاي.`;
+      });
+    }
     const add = async (type) => {
       if (!(await allow('events.write', 'تسجيل الأحداث'))) return;
       const t = v ? v.currentTime : Number($('#evTime').value) || 0;
@@ -872,10 +892,14 @@ export const events = {
           if (pos) { x = pos[0]; y = pos[1]; }
         }
       }
+      if (x == null && evPos) { x = evPos.x; y = evPos.y; }
       await db.put('events', {
-        matchId: state.matchId, type, t: Math.round(t * 10) / 10, playerId, team,
-        x, y, source: 'manual', status: 'confirmed', createdAt: new Date().toISOString(),
+        matchId: state.matchId, type, t: Math.round(t * 1000) / 1000, playerId, team,
+        x, y, source: 'manual', status: 'confirmed',
+        posSource: x == null ? null : (playerId && state.track ? 'track' : 'tap'),
+        createdAt: new Date().toISOString(),
       });
+      evPos = null;
       toast(`${EVENT_TYPES[type].name} عند ${timeFmt(t)}`, 'ok', 1500);
       await reload();
     };
