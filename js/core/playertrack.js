@@ -225,6 +225,72 @@ export function trackColorStep(rgba, w, h, prevBox, key, opts = {}) {
   };
 }
 
+/**
+ * Connected blobs of shirt colour in a frame: the candidate list for finding a
+ * player again after he disappeared (occlusion, a camera cut, a crowd of
+ * bodies). Returns bounding boxes in frame pixels with their fill density.
+ */
+export function shirtBlobs(mask, w, h, { minArea = 12 } = {}) {
+  const seen = new Uint8Array(w * h);
+  const stack = new Int32Array(w * h);
+  const out = [];
+  for (let p = 0; p < mask.length; p++) {
+    if (!mask[p] || seen[p]) continue;
+    let sp = 0; stack[sp++] = p; seen[p] = 1;
+    let n = 0, minX = w, maxX = -1, minY = h, maxY = -1;
+    while (sp) {
+      const q = stack[--sp];
+      const x = q % w, y = (q - x) / w;
+      n++;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (x > 0 && mask[q - 1] && !seen[q - 1]) { seen[q - 1] = 1; stack[sp++] = q - 1; }
+      if (x < w - 1 && mask[q + 1] && !seen[q + 1]) { seen[q + 1] = 1; stack[sp++] = q + 1; }
+      if (y > 0 && mask[q - w] && !seen[q - w]) { seen[q - w] = 1; stack[sp++] = q - w; }
+      if (y < h - 1 && mask[q + w] && !seen[q + w]) { seen[q + w] = 1; stack[sp++] = q + w; }
+    }
+    if (n < minArea) continue;
+    const bw = maxX - minX + 1, bh = maxY - minY + 1;
+    out.push({ x: minX, y: minY, w: bw, h: bh, n, density: n / (bw * bh), cx: minX + bw / 2, cy: minY + bh / 2 });
+  }
+  return out;
+}
+
+/**
+ * Find the player again anywhere in the frame after the track lost him.
+ *
+ * This is the one place a track is allowed to move a long way, so the gate
+ * matters more than the search: a blob only counts if it is as full of the
+ * shirt colour as the player was when he was picked, and if its height on
+ * screen still fits the depth he had (a team-mate standing nearer or further
+ * is a different person, not a re-found one). Among the survivors the nearest
+ * to where he was last seen wins. Nothing passing the gate means null — a
+ * missing player stays missing.
+ */
+export function reacquire(mask, w, h, opts = {}) {
+  const { refScore = null, prevExtent = null, last = null, maxRatio = 1.45, minRatio = 0.69, maxTravel = null } = opts;
+  const minDensity = refScore != null ? Math.max(0.45 * refScore, 0.015) : 0.02;
+  const minArea = opts.minArea != null ? opts.minArea : Math.max(12, Math.round((prevExtent?.n ?? 0) * 0.25));
+  const blobs = shirtBlobs(mask, w, h, { minArea });
+  const cands = blobs.filter(b => {
+    if (b.density < minDensity) return false;
+    // A player covers a bounded distance while he is out of sight. Without this
+    // limit a same-kit team-mate anywhere on the pitch can be taken for him.
+    if (maxTravel != null && last && Math.hypot(b.cx - last.x, b.cy - last.y) > maxTravel) return false;
+    if (prevExtent && prevExtent.h >= 6 && b.h >= 6) {
+      const ratio = b.h / prevExtent.h;
+      if (ratio > maxRatio || ratio < minRatio) return false;
+    }
+    return true;
+  });
+  if (!cands.length) return null;
+  if (!last) return cands.sort((a, b) => b.n - a.n)[0];
+  cands.sort((a, b) => Math.hypot(a.cx - last.x, a.cy - last.y) - Math.hypot(b.cx - last.x, b.cy - last.y));
+  return cands[0];
+}
+
 import { applyH } from './math.js';
 
 /**
