@@ -6,6 +6,7 @@
 
 import { inPitch, thirdOf, inBox } from './core/pitch.js';
 import { possessionTimeline } from './core/metrics.js';
+import { classifyPass, detectShots, detectGoals } from './core/eventeng.js';
 
 export const EVENT_TYPES = {
   pass: { name: 'تمريرة', group: 'off' },
@@ -38,6 +39,18 @@ export const SET_PIECES = ['corner', 'free_kick', 'penalty', 'throw_in'];
 
 // Derive candidate events from a track. Returns [{type, t, playerId, team, x, y, conf, source:'derived', evidence}]
 export function deriveEvents(track, dims = { length: 105, width: 68 }, opts = {}) {
+  // Which way does the tracked team attack? Take the side its players spend
+  // most of their time on; if the data is too balanced to tell, fall back to
+  // attacking right and say so in the evidence.
+  const attackDir = opts.attackDir ?? (() => {
+    const xs = [];
+    for (const f of track.frames ?? []) {
+      for (const p of Object.values(f.pos ?? {})) if (p && p[2] >= 0.3) xs.push(p[0]);
+    }
+    if (xs.length < 10) return 1;
+    const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
+    return mean > dims.length / 2 ? -1 : 1;
+  })();
   const teamOf = Object.fromEntries((track.players ?? []).map(p => [p.id, p.team]));
   const timeline = possessionTimeline(track, { radius: opts.radius ?? 3.0 });
   const out = [];
@@ -53,11 +66,23 @@ export function deriveEvents(track, dims = { length: 105, width: 68 }, opts = {}
       const dist = p && from ? Math.hypot(p[0] - from[0], p[1] - from[1]) : null;
       const sameTeam = fromTeam === toTeam;
       if (sameTeam) {
+        // The pass engine classifies the pass from the two pitch points the
+        // tracker produced. Direction depends on which way the team attacks, so
+        // that assumption is named in the evidence instead of being hidden.
+        const cls = from && p
+          ? classifyPass({ x: from[0], y: from[1] }, { x: p[0], y: p[1] }, dims, { attackDir })
+          : { ok: false, reason: 'أحد طرفي التمريرة مش متتبَّع' };
+        const type = cls.ok && cls.key ? 'key_pass' : cls.ok && cls.cross ? 'cross' : 'pass';
         out.push({
-          type: 'pass', t: cur.t, playerId: prev, team: fromTeam,
+          type, t: cur.t, playerId: prev, team: fromTeam,
           x: from ? from[0] : null, y: from ? from[1] : null,
-          conf: clamp01(0.45 + (cur.dist != null ? (3 - Math.min(3, cur.dist)) / 6 : 0)),
-          source: 'derived', evidence: `انتقال الاستحواذ من ${prev} إلى ${cur.id} على مسافة ${dist ? dist.toFixed(1) : '?'} م`,
+          conf: cls.ok ? cls.conf : clamp01(0.45 + (cur.dist != null ? (3 - Math.min(3, cur.dist)) / 6 : 0)),
+          source: 'derived',
+          pass: cls.ok ? cls : null,
+          categories: cls.ok ? cls.categories : [],
+          evidence: cls.ok
+            ? `${cls.evidence} (من ${prev} إلى ${cur.id}، اتجاه الهجوم ${attackDir > 0 ? 'يمين' : 'شمال'})`
+            : `انتقال الاستحواذ من ${prev} إلى ${cur.id} — ${cls.reason ?? 'التصنيف مش متاح'}`,
         });
       } else {
         out.push({
@@ -70,26 +95,22 @@ export function deriveEvents(track, dims = { length: 105, width: 68 }, opts = {}
     } else if (!prev) prev = cur.id;
   }
 
-  // shot / goal candidates from ball kinematics in the attacking third
+  // Shots and goals come from the ball path itself: a shot is a fast ball
+  // towards the goal, a goal needs the ball to cross the line between the posts.
+  // Neither is reported as fact - both arrive as candidates for the analyst.
   const ballFrames = (track.frames ?? []).filter(f => f.ball && f.ball[2] > 0.3);
-  for (let i = 1; i < ballFrames.length; i++) {
-    const a = ballFrames[i - 1], b = ballFrames[i];
-    const dt = b.t - a.t;
-    if (dt <= 0 || dt > 1.0) continue;
-    const v = Math.hypot(b.ball[0] - a.ball[0], b.ball[1] - a.ball[1]) / dt;
-    const intoAttThird = b.ball[0] > (2 * dims.length) / 3 || b.ball[0] < dims.length / 3;
-    if (v > 18 && intoAttThird) {
-      const near = nearestPlayer(track, b);
-      out.push({
-        type: 'shot', t: b.t, playerId: near?.id ?? null, team: near ? teamOf[near.id] : null,
-        x: b.ball[0], y: b.ball[1], conf: 0.45, source: 'derived',
-        evidence: `كرة بسرعة ${v.toFixed(1)} م/ث داخل الثلث الهجومي`,
-      });
+  if (ballFrames.length > 1) {
+    const teamOfPlayers = (track.players ?? []).map(pl => ({ id: pl.id, team: pl.team }));
+    const shots = detectShots(track.frames ?? [], dims, { attackDir, players: teamOfPlayers });
+    for (const sh of shots) {
+      const near = nearestPlayer(track, { ball: [sh.x, sh.y] });
+      out.push({ ...sh, playerId: near?.id ?? null, team: near ? teamOf[near.id] : null });
     }
-    if (v > 14 && (inBox(b.ball[0], b.ball[1], dims, 'right') || inBox(b.ball[0], b.ball[1], dims, 'left')) && !inPitch(b.ball[0], b.ball[1], dims, 0.5)) {
+    const g = detectGoals(track.frames ?? [], dims, { attackDir });
+    if (g.ok && g.goal) {
       out.push({
-        type: 'goal', t: b.t, playerId: null, team: null, x: b.ball[0], y: b.ball[1], conf: 0.3, source: 'derived',
-        evidence: 'كرة عبرت خط المرمى داخل منطقة الجزاء — يحتاج تأكيد',
+        type: 'goal', t: g.t, playerId: null, team: null, x: null, y: g.y,
+        conf: g.conf, source: 'derived', evidence: g.evidence,
       });
     }
   }
