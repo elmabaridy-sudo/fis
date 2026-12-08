@@ -6,7 +6,7 @@
 
 import { inPitch, thirdOf, inBox } from './core/pitch.js';
 import { possessionTimeline } from './core/metrics.js';
-import { classifyPass, detectShots, detectGoals } from './core/eventeng.js';
+import { classifyPass, detectShots, detectGoals, detectDribbles, detectDefensiveActions, linkChances } from './core/eventeng.js';
 
 export const EVENT_TYPES = {
   pass: { name: 'تمريرة', group: 'off' },
@@ -113,6 +113,24 @@ export function deriveEvents(track, dims = { length: 105, width: 68 }, opts = {}
         conf: g.conf, source: 'derived', evidence: g.evidence,
       });
     }
+  }
+  // Dribbles and defensive actions are built on possession runs and on the
+  // distance between the two players at the moment the ball changes hands.
+  const teamPlayers = (track.players ?? []).map(pl => ({ id: pl.id, team: pl.team }));
+  if (teamPlayers.length) {
+    out.push(...detectDribbles(track.frames ?? [], dims, { attackDir, players: teamPlayers }));
+    out.push(...detectDefensiveActions(track.frames ?? [], dims, { attackDir, players: teamPlayers }));
+  }
+
+  // A pass only becomes a key pass when a shot by the same team follows it.
+  const linked = linkChances(out, { window: 10 });
+  if (linked.length) {
+    const drop = new Set(linked.map(l => `${l.t}|${l.playerId}`));
+    for (let i = out.length - 1; i >= 0; i--) {
+      const e = out[i];
+      if ((e.type === 'pass' || e.type === 'cross') && drop.has(`${e.t}|${e.playerId}`)) out.splice(i, 1);
+    }
+    out.push(...linked);
   }
   return out.filter(e => e.x == null || Number.isFinite(e.x));
 }
