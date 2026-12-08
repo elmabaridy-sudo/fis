@@ -1,0 +1,263 @@
+// Player patch tracking: the analyst taps one player, the app keeps a picture
+// patch of him and finds it again in the next frame near where it was.
+//
+// This is what makes player identity work on any video quality: it needs no
+// detector and no model, only the pixels around the player at the moment of the
+// tap. When the patch stops matching (occlusion, camera cut, player leaves the
+// frame) the step reports lost instead of inventing a position.
+
+export function toGray(rgba, w, h) {
+  const out = new Float32Array(w * h);
+  for (let i = 0, p = 0; p < out.length; i += 4, p++) {
+    out[p] = (0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2]) / 255;
+  }
+  return out;
+}
+
+export function patchAt(gray, w, h, box) {
+  const x0 = Math.max(0, Math.round(box.x)), y0 = Math.max(0, Math.round(box.y));
+  const pw = Math.max(2, Math.min(w - x0, Math.round(box.w)));
+  const ph = Math.max(2, Math.min(h - y0, Math.round(box.h)));
+  const patch = new Float32Array(pw * ph);
+  let sum = 0;
+  for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) {
+    const v = gray[(y0 + y) * w + (x0 + x)];
+    patch[y * pw + x] = v; sum += v;
+  }
+  const mean = sum / patch.length;
+  let varSum = 0;
+  for (let i = 0; i < patch.length; i++) { patch[i] -= mean; varSum += patch[i] * patch[i]; }
+  const norm = Math.sqrt(varSum);
+  if (norm > 1e-6) for (let i = 0; i < patch.length; i++) patch[i] /= norm;
+  return { patch, pw, ph, mean, flat: norm <= 1e-6 };
+}
+
+// Normalised cross-correlation of the patch at one position.
+function scoreAt(gray, w, h, patch, pw, ph, x0, y0) {
+  let sum = 0;
+  for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) sum += gray[(y0 + y) * w + (x0 + x)];
+  const mean = sum / (pw * ph);
+  let dot = 0, varSum = 0;
+  for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) {
+    const v = gray[(y0 + y) * w + (x0 + x)] - mean;
+    dot += patch[y * pw + x] * v;
+    varSum += v * v;
+  }
+  const den = Math.sqrt(varSum);
+  return den > 1e-6 ? dot / den : 0;
+}
+
+/**
+ * Find the patch again near `prevBox`.
+ * Returns { box, score, lost }. Box is the matched patch position, kept at the
+ * original patch size so the trail stays comparable between frames.
+ */
+export function trackStep(gray, w, h, prevBox, grabbed, opts = {}) {
+  const { radius = 30, minScore = 0.5, coarse = 2 } = opts;
+  const { patch, pw, ph } = grabbed;
+  const cx = prevBox.x + prevBox.w / 2, cy = prevBox.y + prevBox.h / 2;
+  const half = { w: pw / 2, h: ph / 2 };
+  let best = { x: null, y: null, score: -1 };
+  const clampX = x => Math.max(0, Math.min(w - pw, x));
+  const clampY = y => Math.max(0, Math.min(h - ph, y));
+
+  for (let dy = -radius; dy <= radius; dy += coarse) {
+    for (let dx = -radius; dx <= radius; dx += coarse) {
+      const x0 = clampX(Math.round(cx + dx - half.w));
+      const y0 = clampY(Math.round(cy + dy - half.h));
+      const s = scoreAt(gray, w, h, patch, pw, ph, x0, y0);
+      if (s > best.score) best = { x: x0, y: y0, score: s };
+    }
+  }
+  if (coarse > 1 && best.x != null) {
+    for (let dy = -coarse; dy <= coarse; dy++) {
+      for (let dx = -coarse; dx <= coarse; dx++) {
+        const x0 = clampX(best.x + dx), y0 = clampY(best.y + dy);
+        const s = scoreAt(gray, w, h, patch, pw, ph, x0, y0);
+        if (s > best.score) best = { x: x0, y: y0, score: s };
+      }
+    }
+  }
+  const lost = !(best.score >= minScore);
+  return {
+    box: { x: best.x ?? prevBox.x, y: best.y ?? prevBox.y, w: pw, h: ph },
+    score: Math.round(best.score * 1000) / 1000,
+    lost,
+  };
+}
+
+/**
+ * Run a tap-started track over a list of frames.
+ * frames: [{ gray, w, h, t }]. The first frame is where the tap happened.
+ */
+export function trackPlayer(frames, startBox, opts = {}) {
+  if (!frames.length) return { steps: [], lostAt: null, reason: 'no frames' };
+  const g0 = patchAt(frames[0].gray, frames[0].w, frames[0].h, startBox);
+  if (g0.flat) return { steps: [], lostAt: 0, reason: 'الرقعة اللي اتحددت مفيهاش تفاصيل كفاية (أرضية أو خط).' };
+  const steps = [{ t: frames[0].t, box: { x: Math.round(startBox.x), y: Math.round(startBox.y), w: g0.pw, h: g0.ph }, score: 1, lost: false }];
+  let prev = steps[0].box;
+  let lostAt = null;
+  for (let i = 1; i < frames.length; i++) {
+    const r = trackStep(frames[i].gray, frames[i].w, frames[i].h, prev, g0, opts);
+    steps.push({ t: frames[i].t, box: r.box, score: r.score, lost: r.lost });
+    if (r.lost && lostAt == null) lostAt = i;
+    prev = r.box;
+  }
+  return { steps, lostAt, reason: lostAt == null ? null : `التتبع ضاع عند الإطار ${lostAt + 1}.` };
+}
+
+/** Total path length in the frame's own pixels. */
+export function pathLength(steps) {
+  let d = 0;
+  for (let i = 1; i < steps.length; i++) {
+    const a = steps[i - 1].box, b = steps[i].box;
+    d += Math.hypot((b.x + b.w / 2) - (a.x + a.w / 2), (b.y + b.h / 2) - (a.y + a.h / 2));
+  }
+  return Math.round(d * 10) / 10;
+}
+
+/* ---------- colour identity ----------
+ * A shirt colour survives turning, limb movement and low resolution, which is
+ * where raw-pixel matching fails. This path keys on the colour of the tapped
+ * player (ignoring grass), then finds the densest window of that colour near
+ * where the player should be.
+ */
+
+const isGrass = (r, g, b) => g > 60 && g > r * 1.12 && g > b * 1.12;
+
+export function colorKey(rgba, w, h, box) {
+  const x0 = Math.max(0, Math.round(box.x)), y0 = Math.max(0, Math.round(box.y));
+  const x1 = Math.min(w, Math.round(box.x + box.w)), y1 = Math.min(h, Math.round(box.y + box.h));
+  const px = [];
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const i = (y * w + x) * 4;
+    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+    if (isGrass(r, g, b)) continue;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    px.push({ r, g, b, sat: mx - mn });
+  }
+  if (px.length < 8) return null;
+  px.sort((a, b) => b.sat - a.sat);
+  const top = px.slice(0, Math.max(8, Math.round(px.length * 0.4)));
+  const mean = top.reduce((a, p) => ({ r: a.r + p.r / top.length, g: a.g + p.g / top.length, b: a.b + p.b / top.length }), { r: 0, g: 0, b: 0 });
+  return { r: Math.round(mean.r), g: Math.round(mean.g), b: Math.round(mean.b), samples: px.length };
+}
+
+export function colorMask(rgba, w, h, key, tol = 60) {
+  const mask = new Uint8Array(w * h);
+  for (let p = 0, i = 0; p < mask.length; p++, i += 4) {
+    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+    if (isGrass(r, g, b)) continue;
+    const d = Math.abs(r - key.r) + Math.abs(g - key.g) + Math.abs(b - key.b);
+    if (d <= tol) mask[p] = 1;
+  }
+  return mask;
+}
+
+// Integral image so a window count is O(1).
+export function integral(mask, w, h) {
+  const ii = new Int32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      row += mask[y * w + x];
+      ii[(y + 1) * (w + 1) + (x + 1)] = ii[y * (w + 1) + (x + 1)] + row;
+    }
+  }
+  return ii;
+}
+
+const winSum = (ii, w, x0, y0, pw, ph) =>
+  ii[(y0 + ph) * (w + 1) + (x0 + pw)] - ii[y0 * (w + 1) + (x0 + pw)] - ii[(y0 + ph) * (w + 1) + x0] + ii[y0 * (w + 1) + x0];
+
+/** Bounding extent of the keyed pixels inside a window, expanded a little so
+ * a player standing half outside it still measures. Used as the depth cue:
+ * a player who walks towards the camera grows, away shrinks, and a swap to a
+ * team-mate at a different distance shows up as a sudden size change. */
+export function blobExtent(mask, w, h, box, pad = 3) {
+  const x0 = Math.max(0, Math.round(box.x) - pad), y0 = Math.max(0, Math.round(box.y) - pad);
+  const x1 = Math.min(w, Math.round(box.x + box.w) + pad), y1 = Math.min(h, Math.round(box.y + box.h) + pad);
+  let minX = 1e9, minY = 1e9, maxX = -1, maxY = -1, n = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    if (!mask[y * w + x]) continue;
+    n++;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  if (n < 6) return null;
+  return { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1, n };
+}
+
+export function trackColorStep(rgba, w, h, prevBox, key, opts = {}) {
+  const { tol = 60, pred = null } = opts;
+  const radius = opts.radius != null ? opts.radius : Math.max(12, Math.round(prevBox.h * 0.9));
+  const maxJump = opts.maxJump != null ? opts.maxJump : 1.0;
+  const refScore = opts.refScore != null ? opts.refScore : null;
+  const pw = Math.max(4, Math.round(prevBox.w)), ph = Math.max(4, Math.round(prevBox.h));
+  const mask = colorMask(rgba, w, h, key, tol);
+  const ii = integral(mask, w, h);
+  const px = pred ? pred.x : prevBox.x + prevBox.w / 2;
+  const py = pred ? pred.y : prevBox.y + prevBox.h / 2;
+  let best = { x: 0, y: 0, count: -1 };
+  for (let dy = -radius; dy <= radius; dy += 2) {
+    for (let dx = -radius; dx <= radius; dx += 2) {
+      const x0 = Math.max(0, Math.min(w - pw, Math.round(px + dx - pw / 2)));
+      const y0 = Math.max(0, Math.min(h - ph, Math.round(py + dy - ph / 2)));
+      const c = winSum(ii, w, x0, y0, pw, ph);
+      if (c > best.count) best = { x: x0, y: y0, count: c };
+    }
+  }
+  const frac = best.count / (pw * ph);
+  const box = { x: best.x, y: best.y, w: pw, h: ph };
+  const extent = blobExtent(mask, w, h, box);
+  const gate = identityOk(prevBox, box, frac, {
+    maxJump, minScore: opts.minScore, refScore,
+    vel: opts.vel, prevExtent: opts.prevExtent, extent,
+  });
+  return {
+    box,
+    score: Math.round(frac * 1000) / 1000,
+    lost: !gate.ok,
+    reason: gate.reason,
+    extent,
+    cx: box.x + box.w / 2,
+    cy: box.y + box.h / 2,
+  };
+}
+
+/**
+ * The identity gate. Colour says "a player in this kit", never "this player",
+ * so a dense window of the right colour is not enough: the window must also
+ * be close enough to where the player was (people do not teleport a body
+ * length between two frames) and still as full of the shirt colour as it was
+ * when it was picked. When either check fails the track is reported lost
+ * rather than silently hopping to a team-mate.
+ */
+export function identityOk(prevBox, box, score, opts = {}) {
+  const { maxJump = 1.0, refScore = null, vel = null, prevExtent = null, extent = null } = opts;
+  // A player box at broadcast resolution is only ~9% shirt pixels: the rest is
+  // grass, skin and shorts. So the density floor is relative to the density
+  // measured when the player was picked, never an absolute constant.
+  const minScore = opts.minScore != null ? opts.minScore
+    : (refScore != null ? Math.max(0.45 * refScore, 0.015) : 0.02);
+  const hRef = Math.max(4, prevBox.h);
+  const dcx = (box.x + box.w / 2) - (prevBox.x + prevBox.w / 2);
+  const dcy = (box.y + box.h / 2) - (prevBox.y + prevBox.h / 2);
+  const jump = Math.hypot(dcx, dcy) / hRef;
+  if (score < minScore) return { ok: false, reason: 'faded', jump, score };
+  if (jump > maxJump) return { ok: false, reason: 'jump', jump, score };
+  if (refScore != null && score < refScore * 0.45) return { ok: false, reason: 'thinned', jump, score };
+  // Direction: a player running one way does not switch to running the other
+  // way between two frames. A window that does is a different player.
+  if (vel && Math.hypot(vel.x, vel.y) >= 2 && Math.hypot(dcx, dcy) >= 2) {
+    const cos = (dcx * vel.x + dcy * vel.y) / (Math.hypot(dcx, dcy) * Math.hypot(vel.x, vel.y));
+    if (cos < -0.3) return { ok: false, reason: 'reversed', jump, score, cos };
+  }
+  // Depth: the shirt blob's height on screen changes slowly. A step change
+  // means the window landed on a team-mate standing nearer or further away.
+  if (prevExtent && extent && prevExtent.h >= 6 && extent.h >= 6) {
+    const ratio = extent.h / prevExtent.h;
+    if (ratio > 1.45 || ratio < 0.69) return { ok: false, reason: 'resized', jump, score, ratio };
+  }
+  return { ok: true, reason: 'held', jump, score };
+    }
