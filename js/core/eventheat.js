@@ -60,3 +60,28 @@ export function eventThirds(points, dims = { length: 105, width: 68 }) {
   const share = v => (s ? Math.round((v / s) * 1000) / 10 : 0);
   return { def: share(w.def), mid: share(w.mid), att: share(w.att), total: Math.round(s * 10) / 10 };
 }
+
+export const PASS_TYPES = ['pass', 'pass_fail', 'key_pass', 'cross'];
+
+/**
+ * Straight segments for passes that carry both ends (start tap + end tap).
+ * A pass with only a start point is not a segment: it is counted as missing
+ * an end, so a map can say how many passes have no destination.
+ */
+export function passSegments(events, opts = {}) {
+  const { dims = { length: 105, width: 68 }, types = PASS_TYPES } = opts;
+  const segments = [];
+  const skip = { type: 0, rejected: 0, noStart: 0, noEnd: 0, offPitch: 0 };
+  for (const e of events ?? []) {
+    if (!e || typeof e !== 'object') { skip.noStart++; continue; }
+    if (e.status === 'rejected') { skip.rejected++; continue; }
+    if (!types.includes(e.type)) { skip.type++; continue; }
+    const x1 = Number(e.x), y1 = Number(e.y), x2 = Number(e.x2), y2 = Number(e.y2);
+    if (e.x == null || e.y == null || !Number.isFinite(x1) || !Number.isFinite(y1)) { skip.noStart++; continue; }
+    if (!inPitch(x1, y1, dims)) { skip.offPitch++; continue; }
+    if (e.x2 == null || e.y2 == null || !Number.isFinite(x2) || !Number.isFinite(y2)) { skip.noEnd++; continue; }
+    if (!inPitch(x2, y2, dims)) { skip.offPitch++; continue; }
+    segments.push({ x1, y1, x2, y2, type: e.type, t: Number(e.t) || 0, length: Math.hypot(x2 - x1, y2 - y1) });
+  }
+  return { segments, skip, total: (events ?? []).length };
+}
