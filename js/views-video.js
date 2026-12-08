@@ -711,6 +711,9 @@ export const video = {
 
     /* ---- tap a player on the video and follow him ---- */
     let ptRun = null;
+    // The last run's per-frame boxes, so the overlay can follow the video after
+    // the run instead of freezing on its last frame while the video plays on.
+    let ptSteps = null, ptT0 = 0, ptFps = 12, ptKx = 1, ptKy = 1;
     const ptStatus = (msg, kind) => {
       const n = $('#ptStatus', root); if (!n) return;
       n.textContent = msg;
@@ -844,6 +847,7 @@ export const video = {
         + (reacq ? ` · لقيت الهوية تاني ${reacq} مرة بعد ما ضاعت` : ''),
         (lost > conf || (dist.uncertainSeconds ?? 0) >= 0.5) ? 'bad' : 'ok');
       if (stopBtn) stopBtn.style.display = 'none';
+      ptSteps = steps; ptT0 = t0; ptFps = fps; ptKx = kx; ptKy = ky;
       ptRun = null;
     }
     videoEl?.addEventListener('pointerdown', (e) => {
@@ -854,6 +858,33 @@ export const video = {
       pickAndTrack(pt.x, pt.y).catch(err => { ptStatus('التتبع اتوقف: ' + err.message, 'bad'); ptRun = null; });
     });
     $('#ptStop', root)?.addEventListener('click', () => { if (ptRun) ptRun.stop = true; });
+
+    // Follow the video: at any moment inside the run, draw the box and the path
+    // up to that moment. Outside the run nothing is drawn, so a box can never sit
+    // over a frame it does not belong to.
+    const redrawAtTime = () => {
+      const ov = syncOverlay(root, videoEl);
+      if (!ov) return;
+      const oc2 = ov.getContext('2d');
+      oc2.clearRect(0, 0, ov.width, ov.height);
+      if (!ptSteps || ptRun) return;
+      const i = Math.round((videoEl.currentTime - ptT0) * ptFps) - 1;
+      if (i < 0 || i >= ptSteps.length) return;
+      const pts = ptSteps.slice(0, i + 1).filter(x => !x.lost && x.w > 0)
+        .map(x => [x.x + x.w / 2, x.y + x.h / 2]);
+      if (pts.length > 1) {
+        oc2.strokeStyle = 'rgba(61,220,151,0.55)'; oc2.lineWidth = 2; oc2.beginPath();
+        pts.forEach((p, k) => { const X = p[0] * ptKx, Y = p[1] * ptKy; if (k === 0) oc2.moveTo(X, Y); else oc2.lineTo(X, Y); });
+        oc2.stroke();
+      }
+      const st = ptSteps[i];
+      if (!st || !st.w) return;
+      oc2.strokeStyle = st.lost ? '#ff5252' : (st.unsure ? '#f0b429' : '#3ddc97');
+      oc2.lineWidth = 2;
+      oc2.strokeRect(st.x * ptKx, st.y * ptKy, st.w * ptKx, st.h * ptKy);
+    };
+    videoEl?.addEventListener('timeupdate', redrawAtTime);
+    videoEl?.addEventListener('seeked', redrawAtTime);
 
     /* ---- automatic ball path: tiled detection, three states, no invented positions ---- */
     let btRun = null, btDet = null;
