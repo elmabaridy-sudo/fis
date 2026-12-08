@@ -6,6 +6,7 @@ import { EVENT_TYPES } from './events.js';
 import { ratePlayer } from './analyst.js';
 import { BANDS } from './core/metrics.js';
 import { buildXLSX, buildPPTX } from './core/ooxml.js';
+import { eventPoints, eventThirds } from './core/eventheat.js';
 
 const fmt = (v, d = 1) => (v == null || Number.isNaN(v) ? '—' : (Math.round(v * 10 ** d) / 10 ** d).toLocaleString('en-US'));
 const pct = v => (v == null ? '—' : fmt(v, 1) + '%');
@@ -19,9 +20,24 @@ export function buildReport({ match, team, players, events, physical, shape, occ
     return { player: p, events: evs.length, rating: ratePlayer({ events: evs, physical: ph }), physical: ph };
   }).sort((a, b) => (b.rating.rating ?? -1) - (a.rating.rating ?? -1));
 
+  // Spatial summary of the manually placed events: the report has to say how
+  // many events landed on the pitch and how many could not, not just show them.
+  const pdims = match?.pitch ?? { length: 105, width: 68 };
+  const ep = eventPoints(confirmed, { dims: pdims });
+  const eventSpatial = confirmed.length ? {
+    total: confirmed.length,
+    placed: ep.points.length,
+    unplaced: ep.skip.noPos,
+    offPitch: ep.skip.offPitch,
+    weight: Math.round(ep.points.reduce((a, p) => a + (p.w ?? 1), 0) * 10) / 10,
+    thirds: eventThirds(ep.points, pdims),
+    tapPlaced: ep.points.filter(p => p.posSource === 'tap').length,
+    trackPlaced: ep.points.filter(p => p.posSource === 'track').length,
+  } : null;
+
   return {
     generatedAt: new Date().toISOString(),
-    match, team, players, rows, events: confirmed, candidates, physical, shape, occupancy, summary, pressing, calib,
+    match, team, players, rows, events: confirmed, candidates, physical, shape, occupancy, summary, pressing, calib, eventSpatial,
     provenance: {
       eventsSource: 'أحداث مؤكدة يدويًا من المحلل على الفيديو',
       physicalSource: calib ? `إحداثيات ملعب بعد معايرة (خطأ ${fmt(calib.rms, 2)} م)` : 'لا توجد معايرة مسجلة',
@@ -88,12 +104,22 @@ export function reportHTML(r) {
 
 <h2>الأداء البدني</h2>
 ${teamStats ? `<p>متوسط المسافة ${fmt(teamStats[1].distance / 1000, 2)} كم · متوسط الانطلاقات ${fmt(teamStats[1].sprints, 1)} · هامش الخطأ ±${teamStats[1].margin}%</p>` : '<p class="muted">لا توجد بيانات تتبع بدني.</p>'}
-<table><thead><tr><th>نوع الجهد</th><th>المتوسط لكل لاعب</th></tr></thead><tbody>${bandRows}</tbody></table>
+${teamStats ? `<table><thead><tr><th>نوع الجهد</th><th>المتوسط لكل لاعب</th></tr></thead><tbody>${bandRows}</tbody></table>` : ''}
 
 <h2>التحليل التكتيكي</h2>
 ${shape?.ok ? `<p>التشكيل التقديري: <b>${shape.shape}</b> · عرض ${shape.width} م · عمق ${shape.depth} م · تراص ${shape.compactness} م · ارتفاع الكتلة ${shape.blockHeight}% من الملعب</p>` : '<p class="muted">لا يوجد تتبع كافٍ لاستخراج الشكل التكتيكي.</p>'}
 ${occupancy ? `<p>تغطية المساحات ${occupancy.coveragePct}% · الثلث الدفاعي ${occupancy.third.def}% · الأوسط ${occupancy.third.mid}% · الهجومي ${occupancy.third.att}%</p>` : ''}
 ${pressing?.ok ? `<p>الضغط: ${pressing.label} · استعادة في الثلث الهجومي ${pressing.highPct}% · متوسط ارتفاع الاستعادة ${pressing.avgRecoveryX} م</p>` : ''}
+
+<h2>توزيع الأحداث على الملعب</h2>
+${r.eventSpatial ? `<div class="grid">
+  <div class="kpi"><span class="muted">أحداث على الملعب</span><b>${r.eventSpatial.placed}</b></div>
+  <div class="kpi"><span class="muted">الثلث الدفاعي</span><b>${r.eventSpatial.thirds.def}%</b></div>
+  <div class="kpi"><span class="muted">الثلث الأوسط</span><b>${r.eventSpatial.thirds.mid}%</b></div>
+  <div class="kpi"><span class="muted">الثلث الهجومي</span><b>${r.eventSpatial.thirds.att}%</b></div>
+</div>
+<p class="muted">من ${r.eventSpatial.total} حدث مؤكد: ${r.eventSpatial.placed} بمكان على الملعب (${r.eventSpatial.tapPlaced} بنقرة على الفيديو، ${r.eventSpatial.trackPlaced} من التتبع)، ${r.eventSpatial.unplaced} من غير مكان${r.eventSpatial.offPitch ? `، ${r.eventSpatial.offPitch} برّه حدود الملعب` : ''}. الأوزان المستخدمة في خريطة الأحداث ${r.eventSpatial.weight}. دي كثافة أحداث مش زمن احتلال.</p>`
+  : '<p class="muted">لا توجد أحداث مؤكدة، فمفيش توزيع مكاني.</p>'}
 
 <h2>سجل الأحداث (${r.events.length})</h2>
 <table><thead><tr><th>الوقت</th><th>الحدث</th><th>اللاعب</th><th>الفريق</th><th>الموقع</th><th>المصدر</th></tr></thead>
@@ -109,13 +135,14 @@ ${provenance?.candidatesNote ? esc(provenance.candidatesNote) + '. ' : ''}
 }
 
 export function eventsCSV(r) {
-  const head = ['الوقت', 'الثانية', 'النوع', 'اللاعب', 'الفريق', 'x', 'y', 'المصدر', 'الحالة', 'ملاحظة'];
+  const head = ['الوقت', 'الثانية', 'النوع', 'اللاعب', 'الفريق', 'x', 'y', 'مكان_الحدث', 'المصدر', 'الحالة', 'ملاحظة'];
   const lines = [head.join(',')];
   for (const e of r.events) {
     lines.push([
       timeFmt(e.t), Math.round(e.t), EVENT_TYPES[e.type]?.name ?? e.type,
       r.players.find(p => p.id === e.playerId)?.name ?? '', e.team ?? '',
       e.x != null ? Math.round(e.x * 10) / 10 : '', e.y != null ? Math.round(e.y * 10) / 10 : '',
+      e.posSource === 'tap' ? 'نقرة على الفيديو' : e.posSource === 'track' ? 'تتبع' : 'بدون',
       e.source === 'derived' ? 'مستخرج' : 'يدوي', e.status ?? '', (e.note ?? '').replace(/,/g, '؛'),
     ].map(csvCell).join(','));
   }
@@ -146,7 +173,7 @@ export function reportJSON(r) {
       id: player.id, name: player.name, position: player.position, events,
       rating: rating.rating, ratingReasons: rating.reasons, physical,
     })),
-    events: r.events,
+    events: r.events, eventSpatial: r.eventSpatial,
   }, null, 2);
 }
 
