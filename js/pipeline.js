@@ -9,6 +9,7 @@ import * as db from './db.js';
 import { Tracker, toGray } from './tracker.js';
 import { applyH } from './core/math.js';
 import { deriveEvents } from './events.js';
+import { estimateMotion } from './core/cammotion.js';
 import { seekExact } from './detect.js';
 
 // Turn the person boxes of one detection frame into tracker seeds in canvas space.
@@ -59,17 +60,45 @@ export async function runAutoTrack({ video, calib, seeds, from = 0, to, fps = 2,
   }
 
   const frames = [];
+  // Camera motion: every tracked pixel moves with the camera, so the accumulated
+  // motion is taken back out before a position is turned into metres. Frames where
+  // the estimate is not trustworthy keep their raw position and are counted.
+  let lastMv = null, prevFrame = null, prevPrevFrame = null, accX = 0, accY = 0, camOk = 0, camSum = 0, camMax = 0, camRejects = 0;
+  const cam = { frames: 0, compensated: 0, meanMag: 0, maxMag: 0, rejected: 0 };
   for (let i = 0; i < total; i++) {
     if (shouldStop?.()) break;
     const t = Math.min(end, from + i * step);
     if (i > 0) { await seekExact(video, t); ctx.drawImage(video, 0, 0, canvas.width, canvas.height); }
     const img = grab();
-    const res = tracker.step(img, t);
+    const rgba = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    if (prevFrame) {
+      const mv = estimateMotion(prevFrame, rgba, { maxShift: 48 });
+      lastMv = mv;
+      cam.frames++;
+      // Consistency guard: over two steps the camera must have moved about twice as far as
+      // over one. A repeating texture (mowing stripes, crowd rows) makes every single step
+      // snap to the same wrong offset, so the two-step estimate exposes it.
+      let consistent = true;
+      if (mv.ok && prevPrevFrame) {
+        const two = estimateMotion(prevPrevFrame, rgba, { maxShift: 48 });
+        if (two.ok) {
+          const err = Math.hypot(two.dx - 2 * mv.dx, two.dy - 2 * mv.dy);
+          if (err > 3) { consistent = false; camRejects++; }
+        }
+      }
+      if (mv.ok && consistent) {
+        accX += mv.dx; accY += mv.dy; camOk++;
+        camSum += mv.magnitude; camMax = Math.max(camMax, mv.magnitude);
+      }
+    }
+    prevPrevFrame = prevFrame;
+    prevFrame = rgba;
+    const res = tracker.step(img, t, lastMv && lastMv.ok ? { offsetX: lastMv.dx, offsetY: lastMv.dy } : {});
     const pos = {};
     for (const r of res) {
       const tr = tracker.tracks.find(x => x.id === r.id);
       if (!tr || tr.kind === 'ball') continue;
-      const pitch = applyH(H, { x: r.x, y: r.y });
+      const pitch = applyH(H, { x: r.x - accX, y: r.y - accY });
       if (!pitch) continue;
       pos[tr._seedId] = [Math.round(pitch.x * 100) / 100, Math.round(pitch.y * 100) / 100, Math.round(r.conf * 100) / 100];
     }
@@ -78,7 +107,12 @@ export async function runAutoTrack({ video, calib, seeds, from = 0, to, fps = 2,
   }
 
   const players = seeds.map(s => ({ id: s.id, label: s.label, team: s.team, playerId: s.playerId ?? null }));
-  return { frames, players, fps, canvas: { w: canvas.width, h: canvas.height } };
+  cam.compensated = camOk;
+  cam.rejected = camRejects;
+  cam.meanMag = camOk ? Math.round((camSum / camOk) * 10) / 10 : 0;
+  cam.maxMag = Math.round(camMax * 10) / 10;
+  cam.totalShift = { x: Math.round(accX * 10) / 10, y: Math.round(accY * 10) / 10 };
+  return { frames, players, fps, canvas: { w: canvas.width, h: canvas.height }, cam };
 }
 
 // Save the track, then turn it into candidate events the analyst confirms.
@@ -86,7 +120,7 @@ export async function saveTrack({ matchId, track, calibRms }) {
   for (const old of await db.byIndex('tracks', 'matchId', matchId)) await db.del('tracks', old.id);
   return db.put('tracks', {
     matchId, fps: track.fps, players: track.players, frames: track.frames,
-    canvas: track.canvas, calibRms: calibRms ?? null, createdAt: new Date().toISOString(),
+    canvas: track.canvas, calibRms: calibRms ?? null, cam: track.cam ?? null, createdAt: new Date().toISOString(),
     source: 'auto',
   });
 }
