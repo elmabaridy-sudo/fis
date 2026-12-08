@@ -9,6 +9,7 @@ import { buildXLSX, buildPPTX } from './core/ooxml.js';
 import { eventPoints, eventThirds, passSegments } from './core/eventheat.js';
 
 const fmt = (v, d = 1) => (v == null || Number.isNaN(v) ? '—' : (Math.round(v * 10 ** d) / 10 ** d).toLocaleString('en-US'));
+const passWord = n => (n >= 3 && n <= 10 ? 'تمريرات' : 'تمريرة');
 const pct = v => (v == null ? '—' : fmt(v, 1) + '%');
 
 export function buildReport({ match, team, players, events, physical, shape, occupancy, summary, pressing, calib }) {
@@ -127,7 +128,7 @@ ${r.eventSpatial ? `<div class="grid">
   <div class="kpi"><span class="muted">الثلث الأوسط</span><b>${r.eventSpatial.thirds.mid}%</b></div>
   <div class="kpi"><span class="muted">الثلث الهجومي</span><b>${r.eventSpatial.thirds.att}%</b></div>
 </div>
-<p class="muted">من ${r.eventSpatial.total} حدث مؤكد: ${r.eventSpatial.placed} بمكان على الملعب (${r.eventSpatial.tapPlaced} بنقرة على الفيديو، ${r.eventSpatial.trackPlaced} من التتبع)، ${r.eventSpatial.unplaced} من غير مكان${r.eventSpatial.offPitch ? `، ${r.eventSpatial.offPitch} برّه حدود الملعب` : ''}. الأوزان المستخدمة في خريطة الأحداث ${r.eventSpatial.weight}. دي كثافة أحداث مش زمن احتلال.${r.eventSpatial.passes.withEnd ? ` تمريرات بمسار كامل: ${r.eventSpatial.passes.withEnd}${r.eventSpatial.passes.avgLength != null ? ` بمتوسط ${r.eventSpatial.passes.avgLength} م` : ''}.` : ''}${r.eventSpatial.passes.noEnd ? ` ${r.eventSpatial.passes.noEnd} تمريرة من غير مكان وصول.` : ''}</p>`
+<p class="muted">من ${r.eventSpatial.total} حدث مؤكد: ${r.eventSpatial.placed} بمكان على الملعب (${r.eventSpatial.tapPlaced} بنقرة على الفيديو، ${r.eventSpatial.trackPlaced} من التتبع)، ${r.eventSpatial.unplaced} من غير مكان${r.eventSpatial.offPitch ? `، ${r.eventSpatial.offPitch} برّه حدود الملعب` : ''}. الأوزان المستخدمة في خريطة الأحداث ${r.eventSpatial.weight}. دي كثافة أحداث مش زمن احتلال.${r.eventSpatial.passes.withEnd ? ` بمسار كامل: ${r.eventSpatial.passes.withEnd} ${passWord(r.eventSpatial.passes.withEnd)}${r.eventSpatial.passes.avgLength != null ? ` بمتوسط ${r.eventSpatial.passes.avgLength} م` : ''}.` : ''}${r.eventSpatial.passes.noEnd ? ` ${r.eventSpatial.passes.noEnd} ${passWord(r.eventSpatial.passes.noEnd)} من غير مكان وصول.` : ''}</p>`
   : '<p class="muted">لا توجد أحداث مؤكدة، فمفيش توزيع مكاني.</p>'}
 
 <h2>سجل الأحداث (${r.events.length})</h2>
