@@ -1208,6 +1208,21 @@ import * as GT from '../js/core/groundtruth.js';
   ok('the xG note says it is an estimate, not a measurement', note.includes('تقدير'));
 }
 
+/* ---------- the movement trail must not draw across a gap ---------- */
+{
+  const PT = await import('../js/core/playertrack.js');
+  const mk = (n, lostAt = []) => Array.from({ length: n }, (_, i) => ({ x: i * 10, y: 0, w: 10, h: 10, lost: lostAt.includes(i) }));
+  const t = PT.trailPoints(mk(10, [4, 5]), { stride: 1 });
+  ok('the trail skips frames where the identity was lost', t.length === 8, `${t.length} points`);
+  ok('the trail has no point inside the gap', !t.some(p => p[0] === 45 || p[0] === 55));
+  ok('a trail point is the centre of the box, not its corner', t[0][0] === 5 && t[0][1] === 5);
+  ok('an empty run gives an empty trail, not a fake line', PT.trailPoints([]).length === 0 && PT.trailPoints(null).length === 0);
+  ok('stride thins the points but keeps the last one', PT.trailPoints(mk(10), { stride: 3 }).length === 4);
+  ok('a long run is capped so the overlay stays cheap', PT.trailPoints(mk(2000), { stride: 1, max: 600 }).length === 600);
+  const allLost = PT.trailPoints(mk(6, [0, 1, 2, 3, 4, 5]), { stride: 1 });
+  ok('a run with nothing but losses draws no trail at all', allLost.length === 0);
+}
+
 /* ---------- summary ---------- */
 const failed = results.filter(r => r[0] === 'FAIL');
 for (const [st, name, detail] of results) {
