@@ -861,7 +861,7 @@ export const events = {
     }
     // Position from a tap on the frame: the calibration maps the click straight
     // into pitch metres, so a manual event lands on the maps with no tracking.
-    let evPos = null;
+    let evPos = null, evPos2 = null;
     if (v && state.video) {
       const hint = $('#evPosHint', root);
       v.addEventListener('click', e => {
@@ -873,8 +873,15 @@ export const events = {
         const py = (e.clientY - r.top) * (ch / r.height);
         const p = applyH(state.calib.H, { x: px, y: py });
         if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) { if (hint) hint.textContent = 'النقطة دي مش على الملعب — جرّب جوّه الخطوط.'; return; }
-        evPos = { x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100 };
-        if (hint) hint.textContent = `مكان الحدث: ${evPos.x.toFixed(1)} × ${evPos.y.toFixed(1)} م — هيتسجّل مع الحدث الجاي.`;
+        const pt = { x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100 };
+        if (!evPos || evPos2) {
+          // First tap (or a tap after a completed pair) starts a new event.
+          evPos = pt; evPos2 = null;
+          if (hint) hint.textContent = `مكان الحدث: ${pt.x.toFixed(1)} × ${pt.y.toFixed(1)} م — هيتسجّل مع الحدث الجاي. دوسة تانية تحدد وصول الكرة (اختياري، للتمريرات).`;
+        } else {
+          evPos2 = pt;
+          if (hint) hint.textContent = `من ${evPos.x.toFixed(1)} × ${evPos.y.toFixed(1)} م إلى ${evPos2.x.toFixed(1)} × ${evPos2.y.toFixed(1)} م — الحدث هيتسجّل بالمسار ده.`;
+        }
       });
     }
     const add = async (type) => {
@@ -893,13 +900,16 @@ export const events = {
         }
       }
       if (x == null && evPos) { x = evPos.x; y = evPos.y; }
+      const x2 = evPos2 ? evPos2.x : null, y2 = evPos2 ? evPos2.y : null;
       await db.put('events', {
         matchId: state.matchId, type, t: Math.round(t * 1000) / 1000, playerId, team,
-        x, y, source: 'manual', status: 'confirmed',
+        x, y, x2, y2, source: 'manual', status: 'confirmed',
         posSource: x == null ? null : (playerId && state.track ? 'track' : 'tap'),
         createdAt: new Date().toISOString(),
       });
-      evPos = null;
+      evPos = null; evPos2 = null;
+      const hintAfter = $('#evPosHint', root);
+      if (hintAfter) hintAfter.textContent = 'اضغط على مكان الحدث في الفيديو عشان يتسجّل موقعه على الملعب من غير أي تتبع.';
       toast(`${EVENT_TYPES[type].name} عند ${timeFmt(t)}`, 'ok', 1500);
       await reload();
     };
