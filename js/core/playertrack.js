@@ -237,17 +237,27 @@ import { applyH } from './math.js';
  * path instead of joining across the gap.
  */
 export function trackMetres(steps, H, opts = {}) {
-  const { maxGap = 1 } = opts;
-  if (!H) return { metres: null, frames: 0, reason: 'no-calibration' };
+  const { maxGap = 1, fps = null, resync = 3 } = opts;
+  if (!H) return { metres: null, frames: 0, gaps: 0, uncertain: 0, uncertainSeconds: null, reason: 'no-calibration' };
   let camX = 0, camY = 0, prev = null, metres = 0, frames = 0, gaps = 0, broken = false;
+  let uncertain = 0, sinceGap = null;
   for (const st of steps) {
     if (st.shift) { camX += st.shift.dx ?? 0; camY += st.shift.dy ?? 0; }
-    if (st.lost) { prev = null; broken = true; continue; }
+    if (st.lost) {
+      // A held box is not evidence of the player: it never becomes distance,
+      // and the moment counts as uncertain time.
+      uncertain++;
+      prev = null; broken = true; continue;
+    }
     const feet = applyH(H, { x: st.x + st.w / 2 - camX, y: st.y + st.h - camY });
-    if (!feet) { prev = null; broken = true; continue; }
-    // A gap counts as a break: the path resumes where the player was found
-    // again, and the distance across the lost stretch is not invented.
-    if (broken && frames > 0) { gaps++; broken = false; }
+    if (!feet) { uncertain++; prev = null; broken = true; continue; }
+    if (broken && frames > 0) {
+      // The path resumes where the player was found again; the stretch across
+      // the gap is never invented, and the first frames after it stay marked
+      // uncertain because a swap between two team-mates could have happened.
+      gaps++; broken = false; sinceGap = resync;
+    }
+    if (sinceGap != null && sinceGap > 0) { uncertain++; sinceGap--; if (sinceGap === 0) sinceGap = null; }
     if (prev) {
       const d = Math.hypot(feet.x - prev.x, feet.y - prev.y);
       if (d <= maxGap * 30) metres += d;
@@ -255,7 +265,11 @@ export function trackMetres(steps, H, opts = {}) {
     prev = feet;
     frames++;
   }
-  return { metres, frames, gaps, reason: frames < 2 ? 'too-few-frames' : 'ok' };
+  return {
+    metres, frames, gaps, uncertain,
+    uncertainSeconds: fps ? Math.round((uncertain / fps) * 10) / 10 : null,
+    reason: frames < 2 ? 'too-few-frames' : 'ok',
+  };
 }
 
 /**
