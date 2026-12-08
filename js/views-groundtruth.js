@@ -19,6 +19,7 @@ let times = [], labels = [], idx = 0, busy = false, ballMode = false, saved = nu
 const metaKey = () => `gt:${state.matchId ?? 'none'}`;
 
 export const groundtruth = {
+  title: 'الحقيقة الأرضية',
   render() {
     return `
     <div class="card">
