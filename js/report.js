@@ -6,7 +6,7 @@ import { EVENT_TYPES } from './events.js';
 import { ratePlayer } from './analyst.js';
 import { BANDS } from './core/metrics.js';
 import { buildXLSX, buildPPTX } from './core/ooxml.js';
-import { eventPoints, eventThirds } from './core/eventheat.js';
+import { eventPoints, eventThirds, passSegments } from './core/eventheat.js';
 
 const fmt = (v, d = 1) => (v == null || Number.isNaN(v) ? '—' : (Math.round(v * 10 ** d) / 10 ** d).toLocaleString('en-US'));
 const pct = v => (v == null ? '—' : fmt(v, 1) + '%');
@@ -33,6 +33,15 @@ export function buildReport({ match, team, players, events, physical, shape, occ
     thirds: eventThirds(ep.points, pdims),
     tapPlaced: ep.points.filter(p => p.posSource === 'tap').length,
     trackPlaced: ep.points.filter(p => p.posSource === 'track').length,
+    passes: (() => {
+      const ps = passSegments(confirmed, { dims: pdims });
+      const lens = ps.segments.map(x => x.length);
+      return {
+        withEnd: ps.segments.length,
+        noEnd: ps.skip.noEnd,
+        avgLength: lens.length ? Math.round((lens.reduce((a, b) => a + b, 0) / lens.length) * 10) / 10 : null,
+      };
+    })(),
   } : null;
 
   return {
@@ -118,7 +127,7 @@ ${r.eventSpatial ? `<div class="grid">
   <div class="kpi"><span class="muted">الثلث الأوسط</span><b>${r.eventSpatial.thirds.mid}%</b></div>
   <div class="kpi"><span class="muted">الثلث الهجومي</span><b>${r.eventSpatial.thirds.att}%</b></div>
 </div>
-<p class="muted">من ${r.eventSpatial.total} حدث مؤكد: ${r.eventSpatial.placed} بمكان على الملعب (${r.eventSpatial.tapPlaced} بنقرة على الفيديو، ${r.eventSpatial.trackPlaced} من التتبع)، ${r.eventSpatial.unplaced} من غير مكان${r.eventSpatial.offPitch ? `، ${r.eventSpatial.offPitch} برّه حدود الملعب` : ''}. الأوزان المستخدمة في خريطة الأحداث ${r.eventSpatial.weight}. دي كثافة أحداث مش زمن احتلال.</p>`
+<p class="muted">من ${r.eventSpatial.total} حدث مؤكد: ${r.eventSpatial.placed} بمكان على الملعب (${r.eventSpatial.tapPlaced} بنقرة على الفيديو، ${r.eventSpatial.trackPlaced} من التتبع)، ${r.eventSpatial.unplaced} من غير مكان${r.eventSpatial.offPitch ? `، ${r.eventSpatial.offPitch} برّه حدود الملعب` : ''}. الأوزان المستخدمة في خريطة الأحداث ${r.eventSpatial.weight}. دي كثافة أحداث مش زمن احتلال.${r.eventSpatial.passes.withEnd ? ` تمريرات بمسار كامل: ${r.eventSpatial.passes.withEnd}${r.eventSpatial.passes.avgLength != null ? ` بمتوسط ${r.eventSpatial.passes.avgLength} م` : ''}.` : ''}${r.eventSpatial.passes.noEnd ? ` ${r.eventSpatial.passes.noEnd} تمريرة من غير مكان وصول.` : ''}</p>`
   : '<p class="muted">لا توجد أحداث مؤكدة، فمفيش توزيع مكاني.</p>'}
 
 <h2>سجل الأحداث (${r.events.length})</h2>
@@ -135,13 +144,14 @@ ${provenance?.candidatesNote ? esc(provenance.candidatesNote) + '. ' : ''}
 }
 
 export function eventsCSV(r) {
-  const head = ['الوقت', 'الثانية', 'النوع', 'اللاعب', 'الفريق', 'x', 'y', 'مكان_الحدث', 'المصدر', 'الحالة', 'ملاحظة'];
+  const head = ['الوقت', 'الثانية', 'النوع', 'اللاعب', 'الفريق', 'x', 'y', 'x_الوصول', 'y_الوصول', 'مكان_الحدث', 'المصدر', 'الحالة', 'ملاحظة'];
   const lines = [head.join(',')];
   for (const e of r.events) {
     lines.push([
       timeFmt(e.t), Math.round(e.t), EVENT_TYPES[e.type]?.name ?? e.type,
       r.players.find(p => p.id === e.playerId)?.name ?? '', e.team ?? '',
       e.x != null ? Math.round(e.x * 10) / 10 : '', e.y != null ? Math.round(e.y * 10) / 10 : '',
+      e.x2 != null ? Math.round(e.x2 * 10) / 10 : '', e.y2 != null ? Math.round(e.y2 * 10) / 10 : '',
       e.posSource === 'tap' ? 'نقرة على الفيديو' : e.posSource === 'track' ? 'تتبع' : 'بدون',
       e.source === 'derived' ? 'مستخرج' : 'يدوي', e.status ?? '', (e.note ?? '').replace(/,/g, '؛'),
     ].map(csvCell).join(','));
