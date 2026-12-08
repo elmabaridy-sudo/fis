@@ -678,15 +678,24 @@ export const video = {
       const ov = $('#overlay', root);
       const oc = ov?.getContext('2d');
       const kx = ov ? ov.width / f0.w : 1, ky = ov ? ov.height / f0.h : 1;
-      const drawBox = (b, lost) => {
+      // Green = held with a confident match, amber = the box is a guess (the
+      // player was just re-found, so a swap between team-mates is possible),
+      // red = lost. The analyst has to be able to see which is which.
+      const drawBox = (b, state) => {
         if (!oc) return;
         oc.clearRect(0, 0, ov.width, ov.height);
-        oc.strokeStyle = lost ? '#ff5252' : '#3ddc97'; oc.lineWidth = 2;
+        oc.strokeStyle = state === 'lost' ? '#ff5252' : (state === 'unsure' ? '#f0b429' : '#3ddc97');
+        oc.lineWidth = 2;
         oc.strokeRect(b.x * kx, b.y * ky, b.w * kx, b.h * ky);
+        if (state === 'unsure') {
+          oc.fillStyle = '#f0b429'; oc.font = '11px sans-serif'; oc.textAlign = 'center';
+          oc.fillText('غير مؤكد', b.x * kx + (b.w * kx) / 2, b.y * ky - 4);
+        }
       };
       ptRun = { stop: false };
       const total = Math.round(dur * fps);
       let vel = { x: 0, y: 0 }, prevExt = ext0, lostRun = 0, lost = 0, firstLost = null, conf = 0;
+      let unsure = 0, sinceGap = null, lastWasLost = false;
       const steps = [];
       let prevFrame = { data: f0.rgba, width: f0.w, height: f0.h };
       const stopBtn = $('#ptStop', root); if (stopBtn) stopBtn.style.display = '';
@@ -706,24 +715,31 @@ export const video = {
           vel = { x: 0.6 * vel.x + 0.4 * dx, y: 0.6 * vel.y + 0.4 * dy };
           box = { ...r.box }; if (r.extent) prevExt = r.extent;
           lostRun = 0; conf++;
-          steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: false, shift });
-          drawBox(box, false);
+          if (sinceGap == null && lostRun === 0 && lastWasLost) { sinceGap = 3; lastWasLost = false; }
+          let thisUnsure = false;
+          if (sinceGap != null && sinceGap > 0) { unsure++; thisUnsure = true; sinceGap--; if (sinceGap === 0) sinceGap = null; }
+          steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: false, unsure: thisUnsure, shift });
+          drawBox(box, thisUnsure ? 'unsure' : 'ok');
         } else {
           lost++; if (firstLost == null) firstLost = i; lostRun++; vel = { x: 0, y: 0 };
+          unsure++; lastWasLost = true;
           steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: true, shift });
-          drawBox(box, true);
+          drawBox(box, 'lost');
           if (lostRun > 3) break;
         }
-        ptStatus(`بيتتبع… ${i} من ${total} إطار · واثق ${conf} · ضاع ${lost}`);
+        ptStatus(`بيتتبع… ${i} من ${total} إطار · واثق ${conf} · ضاع ${lost} · غير مؤكد ${unsure}`);
       }
       const firstLostT = firstLost == null ? null : (t0 + firstLost / fps).toFixed(2);
-      const dist = H ? trackMetres(steps, H) : { metres: null, frames: 0, gaps: 0, reason: 'no-calibration' };
+      const dist = H ? trackMetres(steps, H, { fps }) : { metres: null, frames: 0, gaps: 0, uncertain: unsure, uncertainSeconds: null, reason: 'no-calibration' };
       const metres = dist.metres == null
         ? (dist.reason === 'too-few-frames' ? 'مش محسوبة (إطارات قليلة)' : 'مش محسوبة (محتاج معايرة الملعب)')
-        : `${fmt(dist.metres, 1)} م${dist.gaps ? ` · فيها ${dist.gaps} فجوة فقد مكانها` : ''}`;
+        : `${fmt(dist.metres, 1)} م`
+          + (dist.gaps ? ` · ${dist.gaps} فجوة مش محسوبة` : '')
+          + (dist.uncertainSeconds ? ` · ${fmt(dist.uncertainSeconds, 1)} ثانية غير مؤكدة` : '');
       ptStatus(`اتتبع ${(conf / fps).toFixed(1)} ثانية · واثق ${conf} إطار · ضاع ${lost} إطار`
         + (firstLostT ? ` · أول فقد عند الثانية ${firstLostT}` : ' · مفيش فقد')
-        + ` · المسافة ${metres}`, lost > conf ? 'bad' : 'ok');
+        + ` · المسافة ${metres}`,
+        (lost > conf || (dist.uncertainSeconds ?? 0) >= 0.5) ? 'bad' : 'ok');
       if (stopBtn) stopBtn.style.display = 'none';
       ptRun = null;
     }
