@@ -697,9 +697,17 @@ export const video = {
       // Green = held with a confident match, amber = the box is a guess (the
       // player was just re-found, so a swap between team-mates is possible),
       // red = lost. The analyst has to be able to see which is which.
+      const trail = [];
       const drawBox = (b, state) => {
         if (!oc) return;
         oc.clearRect(0, 0, ov.width, ov.height);
+        // The path he actually covered, drawn under the box. Lost frames are not
+        // in it, so the line never crosses a gap the tracker did not see.
+        if (trail.length > 1) {
+          oc.strokeStyle = 'rgba(61,220,151,0.55)'; oc.lineWidth = 2; oc.beginPath();
+          trail.forEach((p, i) => { const X = p[0] * kx, Y = p[1] * ky; if (i === 0) oc.moveTo(X, Y); else oc.lineTo(X, Y); });
+          oc.stroke();
+        }
         oc.strokeStyle = state === 'lost' ? '#ff5252' : (state === 'unsure' ? '#f0b429' : '#3ddc97');
         oc.lineWidth = 2;
         oc.strokeRect(b.x * kx, b.y * ky, b.w * kx, b.h * ky);
@@ -738,6 +746,7 @@ export const video = {
           let thisUnsure = false;
           if (sinceGap != null && sinceGap > 0) { unsure++; thisUnsure = true; sinceGap--; if (sinceGap === 0) sinceGap = null; }
           steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: false, unsure: thisUnsure, shift });
+          trail.push([box.x + box.w / 2, box.y + box.h / 2]);
           drawBox(box, thisUnsure ? 'unsure' : 'ok');
         } else {
           lost++; if (firstLost == null) firstLost = i; lostRun++; vel = { x: 0, y: 0 };
@@ -760,6 +769,7 @@ export const video = {
             box = nb; prevExt = { h: back.h, n: back.n };
             lostRun = 0; sinceGap = 3; lastWasLost = false; unsure++;
             steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: false, unsure: true, shift });
+            trail.push([box.x + box.w / 2, box.y + box.h / 2]);
             drawBox(box, 'unsure');
           } else {
             pendingRefind = null; unsure++; lastWasLost = true;
