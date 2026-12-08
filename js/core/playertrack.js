@@ -374,3 +374,24 @@ export function identityOk(prevBox, box, score, opts = {}) {
   }
   return { ok: true, reason: 'held', jump, score };
 }
+
+/**
+ * The movement trail for the overlay: one point per tracked frame, taken from
+ * the box centre. Frames where the identity was lost are left out, so the trail
+ * never draws a line across a gap the tracker did not actually see.
+ * `stride` thins the points for drawing; `max` caps the array for long runs.
+ */
+export function trailPoints(steps, { stride = 2, max = 600 } = {}) {
+  const pts = [];
+  for (let i = 0; i < (steps?.length ?? 0); i++) {
+    const s = steps[i];
+    if (!s || s.lost) continue;
+    if (i % stride !== 0 && i !== steps.length - 1) continue;
+    pts.push([s.x + s.w / 2, s.y + s.h / 2]);
+  }
+  if (pts.length <= max) return pts;
+  const thinned = [];
+  const step = pts.length / max;
+  for (let i = 0; i < max; i++) thinned.push(pts[Math.floor(i * step)]);
+  return thinned;
+}
