@@ -11,7 +11,7 @@ import { estimateMotion } from './core/cammotion.js';
 import { Detector } from './core/yolo.js';
 import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
-import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres } from './core/playertrack.js';
+import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire } from './core/playertrack.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
 
 const allow = async (perm, action) => {
@@ -710,7 +710,7 @@ export const video = {
       ptRun = { stop: false };
       const total = Math.round(dur * fps);
       let vel = { x: 0, y: 0 }, prevExt = ext0, lostRun = 0, lost = 0, firstLost = null, conf = 0;
-      let unsure = 0, sinceGap = null, lastWasLost = false;
+      let unsure = 0, sinceGap = null, lastWasLost = false, reacq = 0;
       const steps = [];
       let prevFrame = { data: f0.rgba, width: f0.w, height: f0.h };
       const stopBtn = $('#ptStop', root); if (stopBtn) stopBtn.style.display = '';
@@ -737,12 +737,33 @@ export const video = {
           drawBox(box, thisUnsure ? 'unsure' : 'ok');
         } else {
           lost++; if (firstLost == null) firstLost = i; lostRun++; vel = { x: 0, y: 0 };
-          unsure++; lastWasLost = true;
-          steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: true, shift });
-          drawBox(box, 'lost');
-          if (lostRun > 3) break;
+          // He is gone from the window around where he was. Before calling the
+          // identity lost, look for the same shirt anywhere in the frame: the
+          // gate (density + depth) decides, and the frames right after a
+          // re-find are marked uncertain because a team-mate swap is possible.
+          const mask = colorMask(f.rgba, f.w, f.h, key);
+          const back = reacquire(mask, f.w, f.h, {
+            refScore, prevExtent: prevExt,
+            last: { x: box.x + box.w / 2, y: box.y + box.h / 2 },
+            // How far he could plausibly have moved while out of sight.
+            maxTravel: Math.max(box.w, box.h) * 1.2 * Math.max(1, lostRun),
+          });
+          if (back) {
+            reacq++;
+            const nb = { x: Math.round(back.cx - box.w / 2), y: Math.round(back.cy - box.h / 2), w: box.w, h: box.h };
+            box = nb; prevExt = { h: back.h, n: back.n };
+            lostRun = 0; sinceGap = 3; lastWasLost = false; unsure++;
+            steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: false, unsure: true, shift });
+            drawBox(box, 'unsure');
+          } else {
+            unsure++; lastWasLost = true;
+            steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: true, shift });
+            drawBox(box, 'lost');
+            if (lostRun > 6) break;
+          }
         }
-        ptStatus(`بيتتبع… ${i} من ${total} إطار · واثق ${conf} · ضاع ${lost} · غير مؤكد ${unsure}`);
+        ptStatus(`بيتتبع… ${i} من ${total} إطار · واثق ${conf} · ضاع ${lost} · غير مؤكد ${unsure}`
+          + (reacq ? ` · رجعته ${reacq} مرة` : ''));
       }
       const firstLostT = firstLost == null ? null : (t0 + firstLost / fps).toFixed(2);
       const dist = H ? trackMetres(steps, H, { fps }) : { metres: null, frames: 0, gaps: 0, uncertain: unsure, uncertainSeconds: null, reason: 'no-calibration' };
@@ -753,7 +774,8 @@ export const video = {
           + (dist.uncertainSeconds ? ` · ${fmt(dist.uncertainSeconds, 1)} ثانية غير مؤكدة` : '');
       ptStatus(`اتتبع ${(conf / fps).toFixed(1)} ثانية · واثق ${conf} إطار · ضاع ${lost} إطار`
         + (firstLostT ? ` · أول فقد عند الثانية ${firstLostT}` : ' · مفيش فقد')
-        + ` · المسافة ${metres}`,
+        + ` · المسافة ${metres}`
+        + (reacq ? ` · لقيت الهوية تاني ${reacq} مرة بعد ما ضاعت` : ''),
         (lost > conf || (dist.uncertainSeconds ?? 0) >= 0.5) ? 'bad' : 'ok');
       if (stopBtn) stopBtn.style.display = 'none';
       ptRun = null;
