@@ -133,24 +133,7 @@ export class Tracker {
   seed(img, x, y, opts = {}) {
     const ps = opts.kind === 'ball' ? this.ballPatch : (opts.patchSize ?? this.patchSize);
     const patch = extractPatch(img, x, y, ps, ps);
-    const tr = new Track({ x, y, dt: this.dt, patch, kind: opts.kind // FIS in-browser tracking engine.
-      //
-      // Honest scope: this is a real computer-vision tracker (normalised cross
-      // correlation template matching + constant-velocity Kalman prediction +
-      // occlusion coasting and re-acquisition + kit-colour team classification),
-      // run frame by frame on the device. It is NOT a trained multi-object detector:
-      // the analyst seeds each player (or the auto-seed pass proposes candidates from
-      // motion), and identity is then maintained by the tracker. A trained
-      // detector+ByteTrack pipeline needs a GPU server - see docs/CV-PIPELINE.md.
-      
-      import { KalmanCV, clamp } from './core/math.js';
-    
-    // ---------- image helpers (work on {data, width, height} RGBA or gray) ----------
-    export function toGray(img) {
-        if (img.gray) return img;
-            const { data, width, height } = img;
-        const g = new Float32Array(width * height);
-        for (let i = 0,?? 'player', label: opts.label ?? null });
+    const tr = new Track({ x, y, dt: this.dt, patch, kind: opts.kind ?? 'player', label: opts.label ?? null });
     tr.kit = opts.kind === 'ball' ? null : kitSample(img, x, y, ps);
     this.tracks.push(tr);
     return tr;
@@ -159,14 +142,16 @@ export class Tracker {
   remove(id) { this.tracks = this.tracks.filter(t => t.id !== id); }
 
   // Advance one frame. img must be the same scale as when tracks were seeded.
-  step(img, t = this.frames * this.dt) {
+  // offsetX/offsetY: where the camera moved the picture since the last frame. The search is
+  // centred there, otherwise a pan faster than searchRadius loses every track.
+  step(img, t = this.frames * this.dt, { offsetX = 0, offsetY = 0 } = {}) {
     this.frames++;
     const out = [];
     for (const tr of this.tracks) {
       const isBall = tr.kind === 'ball';
       const radius = (isBall ? this.ballRadius : this.searchRadius) + (tr.state === 'coasting' ? (isBall ? 18 : 10) : 0);
       const pred = tr.kf.predict(this.dt).pos;
-      const r = search(img, tr.patch, pred.x, pred.y, radius, tr.state === 'active' ? 2 : 3);
+      const r = search(img, tr.patch, pred.x + offsetX, pred.y + offsetY, radius, tr.state === 'active' ? 2 : 3);
       const minScore = tr.state === 'active' ? this.minScore : this.minScore - 0.12;
       if (r.score >= minScore) {
         tr.kf.update(r.x, r.y);
