@@ -755,6 +755,9 @@ export const video = {
     // The last run's per-frame boxes, so the overlay can follow the video after
     // the run instead of freezing on its last frame while the video plays on.
     let ptSteps = null, ptT0 = 0, ptFps = 12, ptKx = 1, ptKy = 1;
+    // #35: the centre line in video pixels, kept so it can be repainted every
+    // time the overlay is cleared (the video's timeupdate wipes the canvas).
+    let ptRibbon = null;
     const ptStatus = (msg, kind) => {
       const n = $('#ptStatus', root); if (!n) return;
       n.textContent = msg;
@@ -879,25 +882,20 @@ export const video = {
       // #35: the team's centre line over the clip, drawn on the video itself.
       const cl = centreLine(state.shape?.series ?? []);
       let ribbonTxt = '';
+      ptRibbon = null;
       if (oc && cl.ok) {
         const rb = ribbonSegments(cl.samples, H);
         if (rb.ok) {
-          oc.save();
-          oc.lineWidth = 2; oc.strokeStyle = 'rgba(255,196,61,0.8)';
-          for (const sg of rb.segments) {
-            oc.beginPath(); oc.moveTo(sg.x1 * kx, sg.y1 * ky); oc.lineTo(sg.x2 * kx, sg.y2 * ky); oc.stroke();
-          }
           const Hinv = invert3(H);
+          const centres = [];
           if (Hinv) {
-            oc.beginPath(); oc.strokeStyle = 'rgba(255,196,61,0.4)'; oc.lineWidth = 1;
-            cl.samples.forEach((s2, i) => {
+            cl.samples.forEach((s2) => {
               const p = applyH(Hinv, { x: s2.x, y: (s2.yMin + s2.yMax) / 2 });
-              if (!p) return;
-              if (i) oc.lineTo(p.x * kx, p.y * ky); else oc.moveTo(p.x * kx, p.y * ky);
+              if (p) centres.push({ x: p.x, y: p.y });
             });
-            oc.stroke();
           }
-          oc.restore();
+          ptRibbon = { segments: rb.segments, centres };
+          drawRibbon(oc, kx, ky);
           ribbonTxt = ` · خط التمركز اترسم على الفيديو من ${cl.n} إطار (اتحرك ${cl.spread} م على العمق)`
             + (merged?.ok ? ` · اتضاف للتتبع ${merged.added} إطار` : '');
         } else ribbonTxt = ` · خط التمركز: ${rb.reason}`;
@@ -926,11 +924,31 @@ export const video = {
     // Follow the video: at any moment inside the run, draw the box and the path
     // up to that moment. Outside the run nothing is drawn, so a box can never sit
     // over a frame it does not belong to.
+    // The centre line lives in video pixels and is repainted here, otherwise the
+    // clearRect above wipes it the moment the video's time moves.
+    function drawRibbon(oc3, kx = ptKx, ky = ptKy) {
+      if (!ptRibbon || !oc3) return;
+      oc3.save();
+      oc3.lineWidth = 2; oc3.strokeStyle = 'rgba(255,196,61,0.8)';
+      for (const sg of ptRibbon.segments) {
+        oc3.beginPath(); oc3.moveTo(sg.x1 * kx, sg.y1 * ky); oc3.lineTo(sg.x2 * kx, sg.y2 * ky); oc3.stroke();
+      }
+      if (ptRibbon.centres.length > 1) {
+        oc3.beginPath(); oc3.strokeStyle = 'rgba(255,196,61,0.4)'; oc3.lineWidth = 1;
+        ptRibbon.centres.forEach((p, i) => {
+          const X = p.x * kx, Y = p.y * ky;
+          if (i) oc3.lineTo(X, Y); else oc3.moveTo(X, Y);
+        });
+        oc3.stroke();
+      }
+      oc3.restore();
+    }
     const redrawAtTime = () => {
       const ov = syncOverlay(root, videoEl);
       if (!ov) return;
       const oc2 = ov.getContext('2d');
       oc2.clearRect(0, 0, ov.width, ov.height);
+      drawRibbon(oc2);
       if (!ptSteps || ptRun) return;
       const i = Math.round((videoEl.currentTime - ptT0) * ptFps) - 1;
       if (i < 0 || i >= ptSteps.length) return;
