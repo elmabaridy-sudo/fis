@@ -1018,7 +1018,13 @@ export const video = {
     videoEl?.addEventListener('pointerdown', (e) => {
       // #46: every early return here used to be silent, so a tap that could not
       // start a run looked exactly like a dead screen. Each one says why now.
-      if (ptRun) { ptStatus('فيه تتبع شغال دلوقتي — استنى يخلص أو دوس «إيقاف».', 'bad'); return; }
+      if (ptRun) {
+        // #46: the running loop rewrites #ptStatus on every frame, so a status line
+        // alone is gone before the analyst can read it. The toast sits above the loop.
+        const why = 'فيه تتبع شغال دلوقتي — استنى يخلص أو دوس «إيقاف».';
+        ptStatus(why, 'bad'); toast(why, 'warn', 4000);
+        return;
+      }
       if (!canvasEl || !canvasEl.width) { ptStatus('الفيديو لسه مش جاهز للتحليل — استنى ثانية وجرب تاني.', 'bad'); return; }
       const pt = videoPoint(e.clientX, e.clientY, videoEl.getBoundingClientRect(),
         videoEl.videoWidth, videoEl.videoHeight, videoEl.videoWidth, videoEl.videoHeight);
