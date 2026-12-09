@@ -398,9 +398,16 @@ export const tactical = {
             c.strokeStyle = cols[i] ?? '#9aa4b2'; c.lineWidth = 3; c.setLineDash([9, 7]); c.stroke(); c.setLineDash([]);
           }
           const mid = line[Math.floor(line.length / 2)];
-          c.fillStyle = cols[i] ?? '#9aa4b2'; c.font = 'bold 12px sans-serif';
-          c.textAlign = 'left'; c.textBaseline = 'middle';
-          c.fillText(`خط ${i + 1} (${line.length})`, m.X(mid.x) + 12, m.Y(mid.y));
+          // The line label sits below its disc on its own plate, so it never
+          // lands on a player name or a number.
+          c.font = 'bold 12px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
+          const lt = `خط ${i + 1} (${line.length})`;
+          const lw = c.measureText(lt).width;
+          const lx = m.X(mid.x) + 14, ly = m.Y(mid.y) + 18;
+          c.fillStyle = 'rgba(7,12,20,.85)';
+          c.fillRect(lx - 3, ly - 9, lw + 6, 17);
+          c.fillStyle = cols[i] ?? '#9aa4b2';
+          c.fillText(lt, lx, ly);
         });
       }
     }
@@ -409,7 +416,7 @@ export const tactical = {
       const c = ch.getContext('2d');
       const s = state.shape.series;
       const w = ch.width, h = ch.height;
-      const L = 52, R = 12, T = 16, B = 34;
+      const L = 62, R = 12, T = 22, B = 34;
       const vals = s.flatMap(p => [p.width, p.depth]).filter(Number.isFinite);
       const lo0 = Math.min(...vals), hi0 = Math.max(...vals);
       const niceStep = (raw) => {
@@ -438,7 +445,7 @@ export const tactical = {
         c.strokeStyle = '#22314a'; c.lineWidth = 1;
         c.beginPath(); c.moveTo(L, T); c.lineTo(L, h - B); c.lineTo(w - R, h - B); c.stroke();
         c.fillStyle = '#8fa3bf'; c.font = '11px sans-serif'; c.textAlign = 'left';
-        c.fillText('متر', 6, T - 4);
+        c.fillText('متر', 4, T - 14);
         c.textAlign = 'center'; c.textBaseline = 'top';
         for (let q = 0; q <= 4; q++) {
           const i = Math.round((q / 4) * (s.length - 1));
