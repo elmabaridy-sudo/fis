@@ -280,6 +280,23 @@ function swatch(rgb) {
   return `<span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${c};border:1px solid rgba(255,255,255,.35);vertical-align:-2px"></span> <span class="mono">${c}</span>`;
 }
 
+export function kitCard(kit) {
+  if (!kit) return '';
+  return `<div class="card" style="margin-top:10px">
+  <h3>طقم الفريقين وطقم الحكم</h3>
+  <p class="small" style="margin-top:6px">${kit.teams === 2
+    ? `الفريقان اتفرّقوا بلون الطقم: <b>A</b> ${swatch(kit.palette[0].rgb)} (${kit.palette[0].n} عينة) · <b>B</b> ${swatch(kit.palette[1].rgb)} (${kit.palette[1].n} عينة) — المسافة بين الطقمين ${fmt(kit.separation, 0)}.`
+    : kit.palette.length
+      ? `طقم واحد بس اتقرأ في المقطع (${swatch(kit.palette[0].rgb)}، ${kit.palette[0].n} عينة) — مفيش لونين مختلفين، فمفيش تصنيف فريقين.`
+      : `مفيش طقم اتقرأ: كل الصناديق كانت صغيرة أو من غير بكسل كفاية.`}</p>
+  <p class="small" style="margin-top:6px">${kit.refereeBoxes
+    ? `الحكم: <b>${kit.refereeBoxes}</b> صندوق في <b>${kit.refereeFrames}</b> من <b>${kit.detFrames}</b> إطار (متوسط ${fmt(kit.avgReferees, 1)} لكل إطار). الحكم مستبعد من متوسط اللاعبين ومن هويات التتبع، وصندوقه أزرق متقطع على الفيديو.`
+    : `مفيش صندوق اتقال عليه «حكم» في المقطع ده. مش معناه إن مفيش حكم: ممكن يكون بره الكادر، أو لابس لون قريب من لون أحد الفريقين.`}</p>
+  ${kit.otherKitBoxes ? `<p class="small muted" style="margin-top:6px">${kit.otherKitBoxes} صندوق بلون مختلف عن الفريقين بس مش غامق (غالبًا حارس) — دول سايبينهم لاعبين لأننا مش متأكدين، وبيتقروا «طقم مختلف» مش «حكم».</p>` : ''}
+  <p class="muted small" style="margin-top:6px">التصنيف من لون الجزء العلوي بس (٢٢٪–٥٥٪ من ارتفاع الصندوق)، ومقاس على ${fmt(kit.ms, 0)} م.ث من زمن الكشف كله. صندوق صغير أو إضاءة غامقة = «لون مش مقروء»، ومفيش تخمين مكانه.</p>
+</div>`;
+}
+
 function renderResult(root, d) {
   const host = $('#dmResult', root);
   if (!host || !d) return;
@@ -313,19 +330,7 @@ function renderResult(root, d) {
         كلاس «الكرة» في COCO ضعيف على لقطات المباريات (الكرة صغيرة وسريعة). الطريقة الشغالة حاليًا: علّم الكرة يدويًا
         من شاشة «تحليل الفيديو» بخيار «الهوية التالية كرة».</p>` : ''}
       ${s.zeroFrames ? `<p class="muted small" style="margin-top:6px">${s.zeroFrames} إطار من غير أي لاعب مكتشف (لقطة بعيدة، أو إضاءة ضعيفة، أو إطار غامق).</p>` : ''}
-      ${kit ? `<div class="card" style="margin-top:10px">
-        <h3>طقم الفريقين وطقم الحكم</h3>
-        <p class="small" style="margin-top:6px">${kit.teams === 2
-          ? `الفريقان اتفرّقوا بلون الطقم: <b>A</b> ${swatch(kit.palette[0].rgb)} (${kit.palette[0].n} عينة) · <b>B</b> ${swatch(kit.palette[1].rgb)} (${kit.palette[1].n} عينة) — المسافة بين الطقمين ${fmt(kit.separation, 0)}.`
-          : kit.palette.length
-            ? `طقم واحد بس اتقرأ في المقطع (${swatch(kit.palette[0].rgb)}، ${kit.palette[0].n} عينة) — مفيش لونين مختلفين، فمفيش تصنيف فريقين.`
-            : `مفيش طقم اتقرأ: كل الصناديق كانت صغيرة أو من غير بكسل كفاية.`}</p>
-        <p class="small" style="margin-top:6px">${kit.refereeBoxes
-          ? `الحكم: <b>${kit.refereeBoxes}</b> صندوق في <b>${kit.refereeFrames}</b> من <b>${kit.detFrames}</b> إطار (متوسط ${fmt(kit.avgReferees, 1)} لكل إطار). الحكم مستبعد من متوسط اللاعبين ومن هويات التتبع، وصندوقه أزرق متقطع على الفيديو.`
-          : `مفيش صندوق اتقال عليه «حكم» في المقطع ده. مش معناه إن مفيش حكم: ممكن يكون بره الكادر، أو لابس لون قريب من لون أحد الفريقين.`}</p>
-        ${kit.otherKitBoxes ? `<p class="small muted" style="margin-top:6px">${kit.otherKitBoxes} صندوق بلون مختلف عن الفريقين بس مش غامق (غالبًا حارس) — دول سايبينهم لاعبين لأننا مش متأكدين، وبيتقروا «طقم مختلف» مش «حكم».</p>` : ''}
-        <p class="muted small" style="margin-top:6px">التصنيف من لون الجزء العلوي بس (٢٢٪–٥٥٪ من ارتفاع الصندوق)، ومقاس على ${fmt(kit.ms, 0)} م.ث من زمن الكشف كله. صندوق صغير أو إضاءة غامقة = «لون مش مقروء»، ومفيش تخمين مكانه.</p>
-      </div>` : ''}
+      ${kitCard(kit)}
       <div class="row" style="margin-top:10px">
         <button class="btn small" id="dmToTrack">استخدام الكشف في التتبع</button>
         <button class="btn small ghost" id="dmExport">تصدير JSON</button>
