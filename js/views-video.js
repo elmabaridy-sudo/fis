@@ -771,6 +771,9 @@ export const video = {
     // after a run, so a finished run showed an empty canvas until the analyst scrubbed. The
     // snapshot needs no seek: it is the frame the trail belongs to.
     let ptSnap = null;
+    // While the snapshot is on screen, the playhead must not wipe it: a late timeupdate from the
+    // run's last seek cleared the canvas and the finished run looked empty again.
+    let ptFrozen = false;
     const ptSnapCv = document.createElement('canvas');
     // #35: the centre line in video pixels, kept so it can be repainted every
     // time the overlay is cleared (the video's timeupdate wipes the canvas).
@@ -788,6 +791,7 @@ export const video = {
     }
     async function pickAndTrack(px, py) {
       if (ptRun) return;
+      ptFrozen = false;
       // #41: `cancelRun` is set when this screen unmounts and was only cleared by the
       // seed-based tracking button. Come back to the screen, tap a player, and the loop
       // broke on its first frame: "اتتبع 0.0 ثانية · واثق 0 إطار" and no reason why.
@@ -985,6 +989,7 @@ export const video = {
       // every frame), so the snapshot is taken from there and never from the video's playhead.
       c.clearRect(0, 0, ov.width, ov.height);
       if (canvasEl && canvasEl.width && canvasEl.height) c.drawImage(canvasEl, 0, 0, ov.width, ov.height);
+      ptFrozen = true;
       drawRibbon(c);
       if (!ptSteps) return 0;
       const pts = ptSteps.filter(x => !x.lost && x.w > 0).map(x => [x.x + x.w / 2, x.y + x.h / 2]);
@@ -1006,6 +1011,7 @@ export const video = {
     const redrawAtTime = () => {
       const ov = syncOverlay(root, videoEl);
       if (!ov) return;
+      if (ptFrozen) { drawTrailSnapshot(); return; }
       const oc2 = ov.getContext('2d');
       oc2.clearRect(0, 0, ov.width, ov.height);
       drawRibbon(oc2);
