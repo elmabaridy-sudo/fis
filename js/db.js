@@ -95,12 +95,48 @@ export async function count(store) {
 
 export async function clear(store) {
   const s = await tx(store, 'readwrite');
-  return wrap(s.clear());
+  const r = await wrap(s.clear());
+  if (store !== 'meta') await markBackupDirty();
+  return r;
 }
 
 // Audit trail (who did what, when) - required by the spec's activity log.
 export async function audit(actor, action, detail = '') {
   return put('audit', { ts: new Date().toISOString(), actor, action, detail });
+}
+
+// The backup record lives in `meta` under this key: when the last copy was made
+// and whether anything changed since.
+const BACKUP_META = 'backup';
+
+async function rawMetaPut(row) {
+  const s = await tx('meta', 'readwrite');
+  return wrap(s.put(row));
+}
+
+export async function backupState() {
+  try { return (await get('meta', BACKUP_META)) ?? null; } catch { return null; }
+}
+
+// Any real write means the last backup no longer matches the data.
+async function markBackupDirty() {
+  try {
+    const cur = (await backupState()) ?? { k: BACKUP_META, lastAt: null };
+    if (cur.dirty) return;
+    await rawMetaPut({ ...cur, k: BACKUP_META, dirty: true });
+  } catch { /* a backup flag must never break a save */ }
+}
+
+export async function setBackupDone(method) {
+  await rawMetaPut({ k: BACKUP_META, dirty: false, lastAt: new Date().toISOString(), method });
+}
+
+// Is there any work on this device worth protecting?
+export async function hasAnyData() {
+  for (const name of ['matches', 'players', 'events', 'tracks']) {
+    if ((await count(name)) > 0) return true;
+  }
+  return false;
 }
 
 // Which stores a JSON backup carries. Everything here is plain JSON. `videos`
@@ -128,6 +164,7 @@ export async function importAll(dump) {
       await wrap(s.put(row));
     }
   }
+  await markBackupDirty();
 }
 
 export async function storageEstimate() {
