@@ -14,7 +14,7 @@ import { deriveEvents, EVENT_TYPES } from './events.js';
 import { centreLine, ribbonSegments } from './core/overlay.js';
 import { clipWindows } from './core/highlights.js';
 import { mergeRun } from './core/trackmerge.js';
-import { headerLines } from './core/composite.js';
+import { headerLines, chartRows } from './core/composite.js';
 import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire, shirtBlobs, mergeBlobs, restoreBeforeMerge, keyCoverage, arrowHeads, pathStats } from './core/playertrack.js';
 import { createRun, stepRun, finishRun } from './core/trackrun.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
@@ -1433,9 +1433,17 @@ export const events = {
       }
       if (state.shape?.line?.ok) stats.push({ label: 'خط الدفاع', value: `${fmt(state.shape.line.depth)} م` });
       if (state.formation?.ok) stats.push({ label: 'التشكيل التقديري', value: state.formation.shape });
+      // #37: the same measured figures as bars that grow through the outro.
+      const barSource = [];
+      if (state.shape) {
+        barSource.push({ label: 'عرض الفريق', value: state.shape.width, unit: 'م' });
+        barSource.push({ label: 'عمق الفريق', value: state.shape.depth, unit: 'م' });
+      }
+      if (state.shape?.line?.ok) barSource.push({ label: 'خط الدفاع', value: state.shape.line.depth, unit: 'م' });
+      const bars = chartRows(barSource, { max: 4 });
       // A card that promises numbers and has none is worse than no card: it is
       // only built when at least one measured figure exists.
-      const endCard = stats.length ? { title: 'الأرقام من التتبع', stats } : null;
+      const endCard = stats.length ? { title: 'الأرقام من التتبع', stats, bars } : null;
       const lowerThirdFor = (t) => {
         const near = evs
           .map(e => ({ e, d: Math.abs(e.t - t) }))
@@ -1448,7 +1456,7 @@ export const events = {
       };
       const m = modal({
         title: 'فيديو تحليلي جاهز للنشر',
-        body: `<p class="small">الفيديو بيطلع مركّب: كارت عنوان في الأول (${titleCard.title})، شريط عنوان فوق، شريط سفلي باسم اللحظة (اسم الحدث + الوقت)، تعليق عند كل حدث (${caps.length} تعليق)، ${endCard ? `وكارت أرقام في الآخر فيه ${stats.length} رقم مقاس` : 'ومن غير كارت أرقام، لأن مفيش أرقام مقاسة في الماتش ده'}. كل بلوك نص على بلاطة غامقة جوه هامش آمن ٥٪.</p>
+        body: `<p class="small">الفيديو بيطلع مركّب: كارت عنوان في الأول (${titleCard.title})، شريط عنوان فوق، شريط سفلي باسم اللحظة (اسم الحدث + الوقت)، تعليق عند كل حدث (${caps.length} تعليق)، ${endCard ? `وكارت أرقام في الآخر فيه ${stats.length} رقم مقاس${bars.length ? ` و${bars.length} عمود بيطولوا مع كارت الأرقام` : ''}` : 'ومن غير كارت أرقام، لأن مفيش أرقام مقاسة في الماتش ده'}. كل بلوك نص على بلاطة غامقة جوه هامش آمن ٥٪.</p>
           <label class="field">من (ث)<input id="avFrom" type="number" min="0" step="1" value="0"></label>
           <label class="field">إلى (ث)<input id="avTo" type="number" min="1" step="1" value="${Math.round(Math.min(dur, 90))}"></label>
           <p class="muted small" style="margin-top:8px">التسجيل بياخد وقت المقطع نفسه تقريبًا، وفيديو فقط من غير صوت.</p>
