@@ -42,6 +42,7 @@ import * as HL from '../js/core/highlights.js';
 import * as CP from '../js/core/composite.js';
 import * as TM from '../js/core/trackmerge.js';
 import * as KC from '../js/core/kitclass.js';
+import * as VD from '../js/views-detect.js';
 import * as PIPE from '../js/pipeline.js';
 
 /* ---------- 1. math ---------- */
@@ -165,6 +166,17 @@ import * as PIPE from '../js/pipeline.js';
   ok('banner names the measured share when the track is off', loud.includes('75%') && loud.includes('خارج'), loud.slice(0, 60));
   ok('no banner without a track', A.calibBanner(null) === '');
 
+  // #23: the defensive card must show real numbers, and must never hide a candidate
+  const dc = A.defensiveCard([
+    { type: 'tackle', team: 'A', status: 'confirmed' },
+    { type: 'recovery', team: 'A', status: 'confirmed' },
+    { type: 'interception', team: 'B', status: 'candidate' },
+  ]);
+  ok('the defensive card counts a confirmed tackle for our team', /<td>1<\/td>/.test(dc) && dc.includes('التحامات'), dc.slice(0, 80));
+  ok('the defensive card names the candidate it did not count', dc.includes('<b>1</b>') && dc.includes('مرشحة'), 'candidate named');
+  const dcNone = A.defensiveCard([]);
+  ok('with nothing recorded the card says so instead of showing zeros', !dcNone.includes('<table') && dcNone.includes('مفيش فعل دفاعي مؤكد'), 'empty state');
+
   const C = await import('../js/views-coach.js');
   const base = { match: { id: 'm' }, video: { name: 'v' }, calib: { rms: 0.4 }, track: { frames: [1], players: [] }, events: [{}], players: [], reports: [{}] };
   const quiet = C.coachAlerts({ ...base, pitchShare: sIn });
@@ -221,6 +233,22 @@ import * as PIPE from '../js/pipeline.js';
   const junk = CAM.estimateMotion(a, other, { maxShift: 16 });
   ok('camera motion: unrelated frames are rejected', junk.ok === false, JSON.stringify(junk));
   ok('camera motion: a real move is accepted', m.ok === true && m.gain > 0.3, `gain ${m.gain}`);
+
+  // #36: the tracker already builds a grayscale plane every frame, so the app hands it to
+  // the motion estimator instead of converting twice. That is only a speed-up if it returns
+  // the SAME numbers - a silent change of result would be worse than the slow version.
+  const gA = TR.toGray(a), gB = TR.toGray(b);
+  const mg = CAM.estimateMotion(gA, gB, { maxShift: 16 });
+  ok('camera motion: precomputed gray gives identical dx/dy/sad/ok',
+     mg.dx === m.dx && mg.dy === m.dy && mg.sad === m.sad && mg.ok === m.ok,
+     `rgba ${m.dx}/${m.dy}/${m.sad}/${m.ok} vs gray ${mg.dx}/${mg.dy}/${mg.sad}/${mg.ok}`);
+  ok('camera motion: precomputed gray keeps the same gain and magnitude',
+     mg.gain === m.gain && mg.magnitude === m.magnitude, `gain ${m.gain} vs ${mg.gain}`);
+  // The two converters must agree pixel for pixel, or the reuse above is reusing the wrong plane.
+  const flatA = CAM.toGray(a), flatB = gA.gray;
+  let maxDiff = 0;
+  for (let i = 0; i < flatA.length; i++) maxDiff = Math.max(maxDiff, Math.abs(flatA[i] - flatB[i]));
+  ok('camera motion: tracker gray and cammotion gray are the same plane', maxDiff === 0, `max diff ${maxDiff}`);
 
   const acc = CAM.accumulateMotion([m, m, m]);
   near('camera motion: three moves accumulate', acc.x, 15, 1.5, ' px');
@@ -754,7 +782,7 @@ import * as PIPE from '../js/pipeline.js';
   const goalIn = EE.detectGoals(ballFrames([[0, 100, 34], [0.1, 104, 34], [0.2, 106, 34]]), D, { attackDir: 1 });
   ok('ball crossing between the posts is a goal candidate that needs confirmation', goalIn.goal === true && goalIn.needsConfirmation === true);
   const goalOut = EE.detectGoals(ballFrames([[0, 100, 34], [0.1, 104, 40], [0.2, 106, 44]]), D, { attackDir: 1 });
-  ok('ball crossing the goal line outside the posts is not a goal', goalOut.goal === false && /برة القائمين/.test(goalOut.reason), goalOut.reason);
+  ok('ball crossing the goal line outside the posts is not a goal', goalOut.goal === false && /بره القائمين/.test(goalOut.reason), goalOut.reason);
   const noCross = EE.detectGoals(ballFrames([[0, 60, 34], [0.1, 62, 34]]), D, { attackDir: 1 });
   ok('ball that never reaches the goal line is not a goal', noCross.goal === false);
 }
@@ -823,6 +851,44 @@ import * as PIPE from '../js/pipeline.js';
   ];
   const rec = EE.detectDefensiveActions(recoveryFrames, D, { attackDir: 1, players: [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }] });
   ok('a change far from the passer is a recovery, not a tackle', rec.some(e => e.type === 'recovery') && !rec.some(e => e.type === 'tackle'), JSON.stringify(rec.map(e => e.type)));
+
+  // ---- defensive actions: the summary must count confirmed only, and the
+  // interception path must fire on a fast ball and stay quiet on a slow one
+  {
+    const sum = EE.defensiveSummary([
+      { type: 'tackle', team: 'A', status: 'confirmed' },
+      { type: 'interception', team: 'A', status: 'confirmed' },
+      { type: 'loss', team: 'B', status: 'confirmed' },
+      { type: 'tackle', team: 'A', status: 'candidate' },
+      { type: 'recovery', team: 'B', status: 'rejected' },
+      { type: 'pass', team: 'A', status: 'confirmed' },
+    ]);
+    ok('the defensive summary counts confirmed actions per team', sum.A.tackle === 1 && sum.A.interception === 1 && sum.A.total === 2, JSON.stringify(sum.A));
+    ok('a candidate is not counted as an action', sum.candidates === 1 && sum.A.tackle === 1);
+    ok('a rejected action is not counted', sum.B.recovery === 0 && sum.B.total === 1);
+    ok('non-defensive events are ignored', sum.A.total + sum.B.total === 3);
+
+    const P3 = [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }];
+    // The ball travels 1 m in 0.2 s (5 m/s) while a1 is the nearest, then b1 takes
+    // it 2 m away from a1's last position: fast ball, two metres apart = interception.
+    const fast = [
+      { t: 0.0, pos: { a1: [50, 34, 0.9], b1: [52, 34, 0.9] }, ball: [50, 34, 0.9] },
+      { t: 0.2, pos: { a1: [51, 34, 0.9], b1: [52, 34, 0.9] }, ball: [51, 34, 0.9] },
+      { t: 0.4, pos: { a1: [51, 34, 0.9], b1: [53, 34, 0.9] }, ball: [53, 34, 0.9] },
+      { t: 0.6, pos: { a1: [51, 34, 0.9], b1: [53, 34, 0.9] }, ball: [53, 34, 0.9] },
+    ];
+    const fi = EE.detectDefensiveActions(fast, D, { attackDir: 1, players: P3 });
+    ok('a fast ball won 2 m away is an interception', fi.some(e => e.type === 'interception'), JSON.stringify(fi.map(e => e.type)));
+    // Same geometry, ball moving 0.4 m in 0.2 s (2 m/s): a recovery, never an interception.
+    const slow = [
+      { t: 0.0, pos: { a1: [50, 34, 0.9], b1: [52, 34, 0.9] }, ball: [50, 34, 0.9] },
+      { t: 0.2, pos: { a1: [50.4, 34, 0.9], b1: [52, 34, 0.9] }, ball: [50.4, 34, 0.9] },
+      { t: 0.4, pos: { a1: [50.4, 34, 0.9], b1: [52, 34, 0.9] }, ball: [52, 34, 0.9] },
+      { t: 0.6, pos: { a1: [50.4, 34, 0.9], b1: [52, 34, 0.9] }, ball: [52, 34, 0.9] },
+    ];
+    const sl = EE.detectDefensiveActions(slow, D, { attackDir: 1, players: P3 });
+    ok('a slow ball taken nearby is a recovery, not an interception', !sl.some(e => e.type === 'interception'), JSON.stringify(sl.map(e => e.type)));
+  }
 
   // ---- fouls and clearances: built long ago, wired to the candidate list only now
   const P2 = [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }, { id: 'c1', team: 'A' }];
@@ -1557,6 +1623,18 @@ import * as PIPE from '../js/pipeline.js';
   const long = Array.from({ length: 61 }, (_, i) => [i * 5, 40 + (i % 2)]);
   ok('a long path gets an arrow every six frames, all of them inside the path',
     PT.arrowHeads(long, { every: 6, size: 6 }).length === 10);
+
+  // The analyst's rule: no arrow on a broken path, and none on a path too short to
+  // be a run. Both are checked here so a future change cannot quietly undo them.
+  ok('a path shorter than five tracked frames gets no arrow',
+    PT.arrowHeads([[0, 0], [10, 0], [20, 0], [30, 0]], { every: 2 }).length === 0,
+    `${PT.arrowHeads([[0, 0], [10, 0], [20, 0], [30, 0]], { every: 2 }).length} سهم`);
+  const jumped = Array.from({ length: 13 }, (_, i) => [i * 10, 100]);
+  jumped[6] = [jumped[5][0] + 200, 100];          // a 200 px jump on the segment the arrow samples
+  const hj = PT.arrowHeads(jumped, { every: 6, size: 6 });
+  const clean = PT.arrowHeads(Array.from({ length: 13 }, (_, i) => [i * 10, 100]), { every: 6, size: 6 });
+  ok('a jump across a gap gets no arrow (the others still do)',
+    hj.length === clean.length - 1 && !hj.some(h => h.x > 120), `${hj.length} vs ${clean.length}`);
 }
 
 /* ---------- straightness of the drawn path ---------- */
@@ -2058,6 +2136,100 @@ import * as PIPE from '../js/pipeline.js';
   ok('a run where every frame was lost adds nothing', allLost.ok === false, allLost.reason);
 }
 
+/* ---------- ball from pixels: a small bright dot moving on the grass ---------- */
+{
+  const BM = await import('../js/core/ballmotion.js');
+
+  // A synthetic frame: grass, an optional white pitch line, and blobs painted on top.
+  const frameOf = ({ w = 200, h = 120, line = false, blobs = [], shift = 0 } = {}) => {
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const grass = 70 + ((x * 7 + y * 13) % 11);        // a little texture, like real grass
+        rgba[i] = 30; rgba[i + 1] = grass; rgba[i + 2] = 40; rgba[i + 3] = 255;
+      }
+    }
+    const paint = (cx, cy, bw, bh, v = 240) => {
+      for (let y = cy; y < cy + bh; y++) {
+        for (let x = cx; x < cx + bw; x++) {
+          if (x < 0 || y < 0 || x >= w || y >= h) continue;
+          const i = (y * w + x) * 4;
+          rgba[i] = v; rgba[i + 1] = v; rgba[i + 2] = v; rgba[i + 3] = 255;
+        }
+      }
+    };
+    if (line) paint(0 + shift, Math.round(h * 0.5), w, 2);
+    for (const b of blobs) paint(b.x + shift, b.y, b.w ?? 3, b.h ?? 3, b.v ?? 240);
+    return { rgba, w, h };
+  };
+  const seq = (positions, extra = {}) => positions.map((p, i) => ({
+    t: i * 0.1,
+    ...frameOf({ ...extra, blobs: [{ x: p[0], y: p[1] }] }),
+  }));
+
+  // right way: a dot crossing the frame at 12 px per frame
+  const moving = seq([[20, 60], [32, 60], [44, 60], [56, 60]]);
+  const hit = BM.ballMotionPath(moving);
+  ok('a small bright dot moving on the grass is found', hit.ok === true && hit.points.length === 4, JSON.stringify(hit.points));
+
+  // wrong way: the same dot standing still
+  const still = seq([[40, 60], [40, 60], [40, 60], [40, 60]]);
+  ok('a bright dot that does not move is not a ball', BM.ballMotionPath(still).ok === false, BM.ballMotionPath(still).reason);
+
+  // wrong way: a white pitch line, which is bright and static
+  const withLine = [[0, 0.1], [0, 0.2], [0, 0.3], [0, 0.4]].map((p, i) => ({ t: i * 0.1, ...frameOf({ line: true }) }));
+  const lineRes = BM.ballMotionPath(withLine);
+  ok('a white pitch line is never a ball', lineRes.ok === false, lineRes.reason);
+
+  // wrong way: a bright shirt (big blob) sliding across
+  const shirt = [[20, 50], [30, 50], [40, 50], [50, 50]].map((p, i) => ({ t: i * 0.1, ...frameOf({ blobs: [{ x: p[0], y: p[1], w: 14, h: 16 }] }) }));
+  ok('a bright shirt is too big to be a ball', BM.ballMotionPath(shirt).ok === false, BM.ballMotionPath(shirt).reason);
+
+  // wrong way: the camera pans and a static speck rides along with the pitch
+  const pan = [0, 6, 12, 18].map((sh, i) => ({ t: i * 0.1, ...frameOf({ shift: sh, blobs: [{ x: 40, y: 60 }] }) }));
+  ok('a speck that moves exactly like the camera is background', BM.ballMotionPath(pan).ok === false, BM.ballMotionPath(pan).reason);
+
+  // wrong way: a sharp reversal is not one ball path
+  const zig = seq([[20, 60], [40, 60], [20, 60], [40, 60]]);
+  ok('a path that turns back on itself is rejected', BM.ballMotionPath(zig).ok === false, BM.ballMotionPath(zig).reason);
+
+  // the context rules: a bright speck that is not on grass, and a dot on a line
+  {
+    const w = 200, h = 120;
+    const crowd = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const v = 40 + ((x * 37 + y * 61) % 120);          // dark, noisy stands
+      crowd[i] = v; crowd[i + 1] = Math.round(v * 0.8); crowd[i + 2] = Math.round(v * 0.7); crowd[i + 3] = 255;
+    }
+    for (let y = 58; y < 61; y++) for (let x = 98; x < 101; x++) {
+      const i = (y * w + x) * 4; crowd[i] = 245; crowd[i + 1] = 245; crowd[i + 2] = 245;
+    }
+    ok('a bright speck in the crowd is not a ball (no grass around it)',
+      BM.whiteBlobs(crowd, w, h).length === 0, `بلوبات ${BM.whiteBlobs(crowd, w, h).length}`);
+
+    const lineF = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4; lineF[i] = 30; lineF[i + 1] = 80; lineF[i + 2] = 40; lineF[i + 3] = 255;
+    }
+    for (let y = 0; y < h; y++) for (let x = 99; x < 101; x++) {   // a vertical touchline
+      const i = (y * w + x) * 4; lineF[i] = 240; lineF[i + 1] = 240; lineF[i + 2] = 240;
+    }
+    ok('a vertical pitch line is not a ball',
+      BM.whiteBlobs(lineF, w, h).length === 0, `بلوبات ${BM.whiteBlobs(lineF, w, h).length}`);
+    ok('grass reads as grass', BM.grassShare(lineF, w, h, 40, 40, 8) > 0.9, BM.grassShare(lineF, w, h, 40, 40, 8));
+    ok('the stands do not read as grass', BM.grassShare(crowd, w, h, 40, 40, 8) < 0.2, BM.grassShare(crowd, w, h, 40, 40, 8));
+  }
+
+  // the camera estimate itself, both ways
+  const a = frameOf({ line: true, blobs: [{ x: 40, y: 60 }] });
+  const b = frameOf({ line: true, blobs: [{ x: 40, y: 60 }], shift: 16 });
+  const sh = BM.estimateShift(a, b, 24);
+  ok('the camera shift is measured, not guessed', Math.abs(sh.dx - 16) <= 8, `dx=${sh.dx} score=${Math.round(sh.score)}`);
+  ok('two identical frames read as no shift', Math.abs(BM.estimateShift(a, a, 24).dx) <= 8, `dx=${BM.estimateShift(a, a, 24).dx}`);
+}
+
 /* ---------- kit colour: referee against the two team kits ---------- */
 {
   // Synthetic frames with known kit colours: the point is to fail on the wrong
@@ -2157,7 +2329,35 @@ import * as PIPE from '../js/pipeline.js';
     const r = KC.classifyDetection([f]);
     ok('a single-kit clip collapses to one cluster', r.centroids.length === 1 && r.collapsed === true, `مراكز ${r.centroids.length} · مسافة ${r.separation}`);
     ok('a single-kit clip invents no referee', r.stats.refereeBoxes === 0, `حكام ${r.stats.refereeBoxes}`);
+
     ok('a single-kit clip still counts its players', r.stats.playerBoxes === 12, `${r.stats.playerBoxes} لاعب`);
+  }
+
+  // A referee whose kit colour sits inside a team's tolerance cannot be told from a
+  // player in shadow by colour alone. It must not be called a referee, and it must not
+  // vanish either: it is counted, named on screen, and left in the player total.
+  {
+    const NAVY = [20, 30, 90];
+    const RD = [200, 40, 40];
+    const BLACK = [60, 60, 60];   // غامق ومحايد، ~٥٨ بعيد عن الأزرق
+    const mixed = KC.classifyDetection([frame(0, [...rep(NAVY, 3), BLACK, ...rep(RD, 2)])]);
+    ok('a dark neutral box inside a team colour band is not called a referee',
+      mixed.stats.refereeBoxes === 0, `حكام ${mixed.stats.refereeBoxes}`);
+    ok('...and it is not dropped from the player count either',
+      mixed.stats.playerBoxes === 6, `لاعبين ${mixed.stats.playerBoxes}`);
+    ok('...it is counted and named as a box that needs the analyst eye',
+      mixed.stats.nearRefBoxes === 1 && mixed.perFrame[0].nearRef === 1, `غامق محايد ${mixed.stats.nearRefBoxes}`);
+    const clean = KC.classifyDetection([frame(0, [...rep(NAVY, 2), ...rep(RD, 2)])]);
+    ok('a clean clip flags no such box', clean.stats.nearRefBoxes === 0, `غامق محايد ${clean.stats.nearRefBoxes}`);
+    const kitOf = (r) => ({
+      ...r.stats, teams: r.centroids.length, separation: r.separation, ms: 0.5,
+      palette: r.centroids.map(c => ({ rgb: c, count: c.n })),
+    });
+    const card = VD.kitCard(kitOf(mixed));
+    ok('the card tells the analyst about the box it could not classify',
+      card.includes('غامق ومحايد جوه مدى لون'), 'line present');
+    ok('and says nothing about it on a clean clip',
+      !VD.kitCard(kitOf(clean)).includes('غامق ومحايد جوه مدى لون'), 'line absent');
   }
 
   // A dim, saturated kit is dark but not neutral: it must not become a referee.
