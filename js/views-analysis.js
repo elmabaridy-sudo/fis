@@ -237,7 +237,9 @@ export const physical = {
         const kinds = state.trackKinds ?? [];
         const kind = state.trackKind === 'manual' ? 'تتبع يدوي (بنقرك على اللاعب)' : 'تتبع آلي (الكاشف)';
         const other = kinds.length > 1 ? ` · وفيه مسار ${state.trackKind === 'manual' ? 'آلي' : 'يدوي'} أقدم مخزّن للمباراة، والمعروض هو الأحدث` : '';
-        return `<p class="muted small" style="margin:2px 0 0">المسار المعروض: <b>${kind}</b>${other}</p>`;
+        const mm = state.trackManual;
+        const mix = mm && mm.frames ? ` · <b>${Math.round(100 * mm.share)}٪ من المسار يدوي</b> (${mm.frames} من ${mm.total} إطار بالنقر)` : '';
+        return `<p class="muted small" style="margin:2px 0 0">المسار المعروض: <b>${kind}</b>${mix}${other}</p>`;
       })()}
       ${state.calib && state.calib.preset === 'full-frame-test' ? '<p class="small" style="color:#f0b429;margin:2px 0 0">المعايرة دي يدوية/تجريبية — مش معايرة ملعب حقيقية، فالأمتار تقريبية.</p>' : ''}
       ${team ? `<div class="grid g4" style="margin-top:10px">
@@ -740,6 +742,7 @@ export const reports = {
         physical: state.physical, shape: state.shape, occupancy: state.occupancy,
         summary: state.summary, pressing: state.pressing, calib: state.calib,
         phases: state.track ? phaseReport(state.track, state.match?.pitch ?? { length: 105, width: 68 }) : null,
+        manualShare: state.trackManual ?? null,
       });
       const html = reportHTML(current);
       $('#preview', root).srcdoc = html;
