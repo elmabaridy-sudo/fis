@@ -139,7 +139,9 @@ export function estimateMotion(imgA, imgB, { maxShift = 24, minGain = 0.15 } = {
   if (!imgA || !imgB || imgA.width !== imgB.width || imgA.height !== imgB.height) {
     return { ok: false, reason: 'الإطارين مش بنفس المقاس' };
   }
-  const a = toGray(imgA), b = toGray(imgB);
+  // #36: a caller that already has the grayscale plane (the tracker builds one every frame)
+  // passes it in `gray`, so the frame is not converted a second and third time.
+  const a = imgA.gray ?? toGray(imgA), b = imgB.gray ?? toGray(imgB);
   const s = estimateShift(a, b, imgA.width, imgA.height, { maxShift });
   const ok = s.gain >= minGain && !s.ambiguous && !s.selfSimilar;
   let reason = null;
