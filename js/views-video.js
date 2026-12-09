@@ -41,7 +41,9 @@ export function fitRect(rect, videoW, videoH) {
 // line skips lost frames, so this strip is where a gap stays visible.
 function drawFrameStrip(ctx, steps, width, height) {
   if (!ctx || !steps || !steps.length) return;
-  const h = Math.max(4, Math.round(height * 0.012));
+  // #49: a 4 px bar on a 360 px overlay is invisible on a phone. The strip is thicker now,
+  // and the re-acquisition mark stands well above it.
+  const h = Math.max(6, Math.round(height * 0.02));
   const y = height - h - 1;
   const bw = width / steps.length;
   for (let i = 0; i < steps.length; i++) {
@@ -53,7 +55,7 @@ function drawFrameStrip(ctx, steps, width, height) {
     // the bar, so a re-acquisition is visible on the timeline and not only in the text.
     if (s.reason === 'refind') {
       ctx.fillStyle = '#4aa8ff';
-      ctx.fillRect(i * bw, y - h * 1.6, Math.max(2, bw), h * 1.4);
+      ctx.fillRect(i * bw, y - h * 2.4, Math.max(3, bw), h * 2.1);
     }
   }
 }
