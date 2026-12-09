@@ -20,8 +20,19 @@ export function seedsFromDetection(det, t, canvasW, { minBoxHeight = 18, maxSeed
   if (!best) return { seeds: [], frame: null };
   const srcW = det.video?.w || canvasW;
   const k = canvasW / srcW;
-  const seeds = best.boxes
-    .filter(b => b.c === 0 && b.h * k >= minBoxHeight)
+  // A referee is a person the model found and the kit classifier read as neither
+  // team's colour. Tracking him as a player would put a non-player in every
+  // team average, so his box is dropped here and the caller is told how many.
+  let pi = -1, droppedRefs = 0;
+  const persons = [];
+  for (const b of best.boxes) {
+    if (b.c !== 0) continue;
+    pi++;
+    if (best.roles?.[pi] === 'referee') { droppedRefs++; continue; }
+    persons.push(b);
+  }
+  const seeds = persons
+    .filter(b => b.h * k >= minBoxHeight)
     .sort((a, b) => b.w * b.h - a.w * a.h)
     .slice(0, maxSeeds)
     .map((b, i) => ({
@@ -30,7 +41,7 @@ export function seedsFromDetection(det, t, canvasW, { minBoxHeight = 18, maxSeed
       x: Math.round((b.x + b.w / 2) * k), y: Math.round((b.y + b.h / 2) * k),
       kind: 'player', conf: b.s,
     }));
-  return { seeds, frame: best };
+  return { seeds, frame: best, droppedRefs };
 }
 
 // Run the tracker over [from, to] starting from the given seeds, in canvas space.
