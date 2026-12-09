@@ -24,5 +24,7 @@ export function mergeRun(frames, steps, { t0 = 0, fps = 12, H = null, pid, team 
     added++;
   });
   out.sort((a, b) => a.t - b.t);
-  return { ok: added > 0, frames: out, added, skipped, player: { id: pid, team, label: label ?? pid }, reason: added ? null : 'كل الإطارات ضاعت' };
+  // #54: a player's confidence is how much of his own run was actually seen. `skipped` is the
+  // lost frames of this run, so it is stored with him instead of being thrown away.
+  return { ok: added > 0, frames: out, added, skipped, player: { id: pid, team, label: label ?? pid, seen: added, lost: skipped }, reason: added ? null : 'كل الإطارات ضاعت' };
 }
