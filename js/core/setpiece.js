@@ -101,3 +101,37 @@ export function setPieceMoments(events, frames, opts = {}) {
   }
   return out;
 }
+
+/**
+ * What came of each set piece: the next shot or goal by the same team inside the
+ * window. Nothing after the window means "no shot", written out — a set piece is
+ * not counted as dangerous just because it happened.
+ * @param {Array} events confirmed or candidate events with a time
+ * @param {Object} opts {window, types}
+ */
+export function setPieceOutcomes(events, opts = {}) {
+  const window = opts.window ?? 10;
+  const types = opts.types ?? SET_PIECE_TYPES;
+  const evs = (events ?? []).filter(e => e && Number.isFinite(e.t) && e.status !== 'rejected');
+  const shots = evs.filter(e => (e.type === 'shot' || e.type === 'goal') && Number.isFinite(e.t));
+  const out = [];
+  for (const sp of evs.filter(e => types.includes(e.type))) {
+    const after = shots
+      .filter(s => s.t > sp.t && s.t - sp.t <= window)
+      .filter(s => !sp.team || !s.team || s.team === sp.team)
+      .sort((a, b) => a.t - b.t)[0] ?? null;
+    out.push({
+      t: sp.t, type: sp.type, team: sp.team ?? null,
+      outcome: after ? after.type : null,
+      outcomeT: after ? after.t : null,
+      gap: after ? Math.round((after.t - sp.t) * 10) / 10 : null,
+    });
+  }
+  const withShot = out.filter(o => o.outcome).length;
+  return {
+    ok: out.length > 0, rows: out, total: out.length, withShot,
+    goals: out.filter(o => o.outcome === 'goal').length,
+    window,
+    share: out.length ? Math.round((withShot / out.length) * 100) : null,
+  };
+}
