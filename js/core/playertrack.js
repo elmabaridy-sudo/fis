@@ -443,14 +443,24 @@ export function rankRefind(cands, { last = null, vel = null, travelFrames = 1 } 
  * sits on, so a change of direction is visible as a change in the arrow.
  * Points are [x, y] in frame pixels; the size is in the same units.
  */
-export function arrowHeads(points, { every = 6, size = 7 } = {}) {
+export function arrowHeads(points, { every = 6, size = 7, minPoints = 5, maxStep } = {}) {
   const out = [];
-  if (!Array.isArray(points) || points.length < 2) return out;
+  if (!Array.isArray(points) || points.length < Math.max(2, minPoints)) return out;
+  // A trail with a jump in it is a trail with a gap the tracker did not see, and
+  // the line across that gap is not a direction he ran. The median step is what a
+  // real frame-to-frame move looks like here, so a step several times longer than
+  // that is a jump and gets no arrow.
+  const steps = [];
+  for (let i = 1; i < points.length; i++) steps.push(Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]));
+  const sorted = steps.slice().sort((a, b) => a - b);
+  const med = sorted.length ? sorted[sorted.length >> 1] : 0;
+  const cap = maxStep ?? (med > 0 ? med * 4 : Infinity);
   for (let i = every; i < points.length; i += every) {
     const a = points[i - 1], b = points[i];
     const dx = b[0] - a[0], dy = b[1] - a[1];
     const len = Math.hypot(dx, dy);
     if (len < 1.5) continue;
+    if (len > cap) continue;
     const ux = dx / len, uy = dy / len;
     const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
     out.push({
