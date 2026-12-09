@@ -178,6 +178,18 @@ export const video = {
         </div>`;
     }
     const v = state.video;
+    // A stored record can keep its name and lose its bytes. The screen used to show the
+    // name and the saved calibration over a video that could not play, so the tracking
+    // button did nothing and nothing said why. Say it, and point at the fix.
+    if (v.missingBlob) {
+      return `<h2>فيديو المباراة</h2>
+        <div class="card" style="margin-top:10px">
+          <p class="small" style="color:#ff8a80">الفيديو المحفوظ «${v.name ?? 'بدون اسم'}» ناقص — الاسم متسجل في قاعدة البيانات والملف نفسه مش موجود.
+          التتبع والكشف مايشتغلوش عليه، والمعايرة المحفوظة بتخص فيديو تاني.</p>
+          <label class="btn" for="vidFile" style="display:inline-block">ارفع الفيديو تاني</label>
+          <input type="file" id="vidFile" accept="video/*" style="display:none">
+        </div>`;
+    }
     return `
       <div class="between"><h2>تحليل الفيديو — ${matchTitle(state.match, state.video?.name || 'تحليل فيديو')}</h2>
         <div class="row"><span class="badge">${v.name}</span><span class="badge">${bytes(v.size)}</span>
