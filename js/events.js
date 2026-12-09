@@ -6,7 +6,7 @@
 
 import { inPitch, thirdOf, inBox } from './core/pitch.js';
 import { possessionTimeline } from './core/metrics.js';
-import { classifyPass, detectShots, detectGoals, detectDribbles, detectDefensiveActions, detectDuels, linkChances } from './core/eventeng.js';
+import { classifyPass, detectShots, detectGoals, detectDribbles, detectDefensiveActions, detectDuels, detectClearances, detectFoulCandidates, linkChances } from './core/eventeng.js';
 
 export const EVENT_TYPES = {
   pass: { name: 'تمريرة', group: 'off' },
@@ -122,6 +122,10 @@ export function deriveEvents(track, dims = { length: 105, width: 68 }, opts = {}
     out.push(...detectDribbles(track.frames ?? [], dims, { attackDir, players: teamPlayers }));
     out.push(...detectDefensiveActions(track.frames ?? [], dims, { attackDir, players: teamPlayers }));
     out.push(...detectDuels(track.frames ?? [], dims, { attackDir, players: teamPlayers }));
+    // Clearances and fouls were built but never called, so their candidates never
+    // reached the review list. Both stay candidates: a 2D track cannot prove a foul.
+    out.push(...detectClearances(track.frames ?? [], dims, { attackDir, players: teamPlayers }));
+    out.push(...detectFoulCandidates(track.frames ?? [], dims, { attackDir, players: teamPlayers }));
   }
 
   // A pass only becomes a key pass when a shot by the same team follows it.
