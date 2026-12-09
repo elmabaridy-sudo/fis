@@ -1,0 +1,28 @@
+// Merge one tracking run into the match track.
+//
+// A run lives only on the video screen until it is written here. Without this
+// the tactical screens and the centre line drawn on the video never see it.
+import { applyH } from './math.js';
+
+const rt = v => Math.round(v * 100) / 100;
+
+export function mergeRun(frames, steps, { t0 = 0, fps = 12, H = null, pid, team = 'A', label = null } = {}) {
+  if (!H) return { ok: false, reason: 'المعايرة مطلوبة قبل ما التتبع يتحفظ' };
+  if (!steps?.length) return { ok: false, reason: 'مفيش إطارات متتبعة' };
+  if (!pid) return { ok: false, reason: 'مفيش هوية للاعب' };
+  const out = (frames ?? []).map(f => ({ t: f.t, pos: { ...(f.pos ?? {}) } }));
+  const byT = new Map(out.map(f => [rt(f.t), f]));
+  let added = 0, skipped = 0;
+  steps.forEach((s, i) => {
+    if (!s || s.lost) { skipped++; return; }
+    const p = applyH(H, { x: s.x + s.w / 2, y: s.y + s.h / 2 });
+    if (!p || !Number.isFinite(p.x)) { skipped++; return; }
+    const t = rt(t0 + i / fps);
+    let f = byT.get(t);
+    if (!f) { f = { t, pos: {} }; byT.set(t, f); out.push(f); }
+    f.pos[pid] = [rt(p.x), rt(p.y), s.unsure ? 0.5 : 0.9];
+    added++;
+  });
+  out.sort((a, b) => a.t - b.t);
+  return { ok: added > 0, frames: out, added, skipped, player: { id: pid, team, label: label ?? pid }, reason: added ? null : 'كل الإطارات ضاعت' };
+}
