@@ -360,8 +360,9 @@ export const tactical = {
             <p class="muted small">${moments.length} كرة ثابتة مسجلة، ومفيش إطار متتبع قريب من أي منها — ${moments[0].reason}</p></div>`;
         }
         const attackDir = state.match?.attackDir ?? 1;
-        const us = setPieceShape(withFrame.frame, { dims: dims(), attackDir, team: 'A' });
-        const them = setPieceShape(withFrame.frame, { dims: dims(), attackDir, team: 'B' });
+        const teams = Object.fromEntries(trackPlayers().map(p => [p.id, p.team]));
+        const us = setPieceShape(withFrame.frame, { dims: dims(), attackDir, team: 'A', teams });
+        const them = setPieceShape(withFrame.frame, { dims: dims(), attackDir, team: 'B', teams });
         return `<div class="card" style="margin-top:12px">
           <h3>تحليل الكرات الثابتة — ${EVENT_TYPES[withFrame.type]?.name ?? withFrame.type} عند ${timeFmt(withFrame.t)}</h3>
           <div class="grid g4" style="margin-top:8px">
