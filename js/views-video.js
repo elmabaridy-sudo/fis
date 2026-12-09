@@ -288,6 +288,7 @@ export const video = {
           <button class="btn small danger" id="ptStop" style="display:none">إيقاف</button>
         </div>
         <p class="small" id="ptStatus">لسه مفيش لاعب متحدد.</p>
+        <button class="btn small" id="ptContinue" style="display:none;margin-top:6px">كمّل من هنا على نفس اللاعب</button>
         <p class="muted small" style="margin-top:4px">الخطوة دي بتحتاج معايرة الملعب عشان تحوّل الحركة لمترات؛ من غير معايرة بتقيس المسار بالبكسل بس.</p>
         ${state.calib ? '' : '<p class="warnbox" style="margin-top:8px">التتبع يحتاج معايرة أولًا لتحويل المواضع إلى أمتار.</p>'}
         ${state.track ? `<p class="okbox" style="margin-top:8px">يوجد تتبع محفوظ: ${state.track.frames.length} إطار · ${state.track.players.length} هوية · ${timeFmt(state.track.frames.at(-1)?.t ?? 0)}</p>` : ''}
@@ -804,6 +805,11 @@ export const video = {
     // While the snapshot is on screen, the playhead must not wipe it: a late timeupdate from the
     // run's last seek cleared the canvas and the finished run looked empty again.
     let ptFrozen = false;
+    // #44: re-pointing by hand. After a run that lost frames, the analyst taps the
+    // player again and the run continues on the SAME identity, so the gap stays a
+    // gap instead of starting a second player path that has to be read separately.
+    let ptLastPid = null;
+    let ptContinue = false;
     const ptSnapCv = document.createElement('canvas');
     // #35: the centre line in video pixels, kept so it can be repainted every
     // time the overlay is cleared (the video's timeupdate wipes the canvas).
@@ -922,21 +928,28 @@ export const video = {
       // the centre line below work from this run and not from an older one.
       let merged = null;
       if (H && steps?.length) {
-        const pid = 'trk' + ((state.track?.players?.length ?? 0) + 1);
+        const known = (state.track?.players ?? []).find(p => p.id === ptLastPid);
+        const continuing = !!(ptContinue && known);
+        const pid = continuing ? ptLastPid : 'trk' + ((state.track?.players?.length ?? 0) + 1);
         merged = mergeRun(state.track?.frames ?? [], steps, {
-          t0, fps, H, pid, team: 'A', label: `تتبع ${(state.track?.players?.length ?? 0) + 1}`,
+          t0, fps, H, pid, team: known?.team ?? 'A',
+          label: continuing ? known.label : `تتبع ${(state.track?.players?.length ?? 0) + 1}`,
         });
         if (merged.ok) {
           state.track = {
             ...(state.track ?? {}),
-            players: [...(state.track?.players ?? []), merged.player],
+            players: [...(state.track?.players ?? []).filter(p => p.id !== pid), merged.player],
             frames: merged.frames,
             canvas: { w: ov?.width ?? f0.w, h: ov?.height ?? f0.h },
             fps,
           };
           await recompute();
+          ptLastPid = pid;
         }
       }
+      ptContinue = false;
+      const contBtn = $('#ptContinue', root);
+      if (contBtn) contBtn.style.display = (lost > 0 || unsure > 0) && H ? '' : 'none';
       // #35: the team's centre line over the clip, drawn on the video itself.
       const cl = centreLine(state.shape?.series ?? []);
       let ribbonTxt = '';
@@ -987,6 +1000,18 @@ export const video = {
       pickAndTrack(pt.x, pt.y).catch(err => { ptStatus('التتبع اتوقف: ' + err.message, 'bad'); ptRun = null; });
     });
     $('#ptStop', root)?.addEventListener('click', () => { if (ptRun) ptRun.stop = true; });
+    $('#ptContinue', root)?.addEventListener('click', async () => {
+      if (ptRun) return;
+      ptContinue = true;
+      // Land on the first frame after the last one that was tracked, so the new tap
+      // starts where the identity was lost instead of an arbitrary place.
+      const lastT = state.track?.frames?.filter(f => ptLastPid && f.pos?.[ptLastPid]).at(-1)?.t;
+      if (Number.isFinite(lastT)) {
+        const fps2 = Number($('#ptFps', root)?.value) || 12;
+        try { await seek(videoEl, lastT + 1 / fps2); } catch { /* keep the current frame */ }
+      }
+      ptStatus('دوس على نفس اللاعب في الإطار ده — المسار هيكمّل بنفس الهوية، والفجوة اللي فاتت هتفضل مش محسوبة.');
+    });
 
     // Follow the video: at any moment inside the run, draw the box and the path
     // up to that moment. Outside the run nothing is drawn, so a box can never sit
