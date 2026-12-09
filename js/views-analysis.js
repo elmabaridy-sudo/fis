@@ -12,6 +12,7 @@ import { ratePlayer } from './analyst.js';
 import { phaseReport } from './core/phases.js';
 import { formationGeometry } from './core/tactical.js';
 import { layoutLabels, labelCollisions, markersFor, arDigits } from './core/labels.js';
+import { setPieceShape, setPieceMoments } from './core/setpiece.js';
 import { loadEstimate } from './core/load.js';
 import { visiblePrefix } from './core/overlay.js';
 import { buildReport, reportHTML, eventsCSV, metricsCSV, reportJSON, buildWorkbook, buildDeck } from './report.js';
@@ -344,6 +345,33 @@ export const tactical = {
           <p class="small" style="line-height:2">${pr.transitions.slice(0, 12).map(x => `<a href="#/video?t=${x.t}" style="display:inline-block;margin:2px 4px;padding:2px 8px;border:1px solid var(--line);border-radius:12px;text-decoration:none">${timeFmt(x.t)} · ${x.from === 'A' ? 'فريقنا' : 'الخصم'} ← ${x.to === 'A' ? 'فريقنا' : 'الخصم'}</a>`).join('')}</p></div>` : ''}
         ${pr.notes.map(n => `<p class="muted small">${n}</p>`).join('')}
       </div>
+
+      ${(() => {
+        // #18: a set piece is a shape, not a label. Numbers come from the tracked
+        // frame nearest the event, and a missing frame is written on screen.
+        const moments = setPieceMoments(state.events ?? [], state.track?.frames ?? []);
+        if (!moments.length) {
+          return `<div class="card" style="margin-top:12px"><h3>تحليل الكرات الثابتة</h3>
+            <p class="muted small">مفيش كرة ثابتة مسجلة في المقطع ده. الأنواع اللي بتتحسب: ركنية، ركلة حرة، ركلة جزاء، رمية تماس.</p></div>`;
+        }
+        const withFrame = moments.find(m => m.frame);
+        if (!withFrame) {
+          return `<div class="card" style="margin-top:12px"><h3>تحليل الكرات الثابتة</h3>
+            <p class="muted small">${moments.length} كرة ثابتة مسجلة، ومفيش إطار متتبع قريب من أي منها — ${moments[0].reason}</p></div>`;
+        }
+        const attackDir = state.match?.attackDir ?? 1;
+        const us = setPieceShape(withFrame.frame, { dims: dims(), attackDir, team: 'A' });
+        const them = setPieceShape(withFrame.frame, { dims: dims(), attackDir, team: 'B' });
+        return `<div class="card" style="margin-top:12px">
+          <h3>تحليل الكرات الثابتة — ${EVENT_TYPES[withFrame.type]?.name ?? withFrame.type} عند ${timeFmt(withFrame.t)}</h3>
+          <div class="grid g4" style="margin-top:8px">
+            ${kpi('في منطقة الجزاء (فريقنا)', us.ok ? us.inBox : '—', us.ok ? `من ${us.players} متتبع · جوه الست ياردة ${us.sixYard}` : us.reason)}
+            ${kpi('الكرة الثانية (فريقنا)', us.ok ? us.secondBall : '—', us.ok ? us.note : '')}
+            ${kpi('أقرب لاعب للكرة', us.ok && us.nearestToBall ? `${us.nearestToBall.m} م` : '—', us.ok ? 'مسافة أفقية على أرض الملعب' : 'الكرة مش متتبعة في الإطار ده')}
+            ${kpi('في منطقة الجزاء (الخصم)', them.ok ? them.inBox : '—', them.ok ? `من ${them.players} متتبع · انتشار ${them.inBoxSpread} م` : them.reason)}
+          </div>
+        </div>`;
+      })()}
 
       <div class="card" style="margin-top:12px">
         <h3>قراءة تكتيكية من البيانات</h3>
