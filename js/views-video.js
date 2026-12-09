@@ -782,6 +782,10 @@ export const video = {
     }
     async function pickAndTrack(px, py) {
       if (ptRun) return;
+      // #41: `cancelRun` is set when this screen unmounts and was only cleared by the
+      // seed-based tracking button. Come back to the screen, tap a player, and the loop
+      // broke on its first frame: "اتتبع 0.0 ثانية · واثق 0 إطار" and no reason why.
+      cancelRun = false;
       if (!ctx) { ptStatus('الفيديو لسه مش جاهز.', 'bad'); return; }
       const fps = Number($('#ptFps', root)?.value) || 12;
       const dur = Math.max(2, Math.min(20, Number($('#ptDur', root)?.value) || 6));
