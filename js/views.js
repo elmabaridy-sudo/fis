@@ -2,7 +2,7 @@
 import * as db from './db.js';
 import { require as requirePerm } from './access.js';
 import { state, loadMatch, setMatch, analystContext } from './state.js';
-import { $, $$, el, toast, modal, fmt, km, dateFmt, bytes, kpi, empty, download } from './ui.js';
+import { $, $$, el, toast, modal, fmt, km, dateFmt, bytes, kpi, empty, download, matchTitle } from './ui.js';
 import { answer, SAMPLE_QUESTIONS } from './analyst.js';
 import { CATEGORIES, STATUSES, seedIntegrations, stats as intStats } from './integrations.js';
 import { EVENT_TYPES } from './events.js';
@@ -39,7 +39,7 @@ export const home = {
         ${m ? `
           <div class="item" id="activeMatch" style="margin-top:8px">
             <div>
-              <strong>${m.home} × ${m.away}</strong>
+              <strong>${matchTitle(m)}</strong>
               <div class="muted small">${dateFmt(m.date)} · ${m.competition ?? ''} · ${state.team?.name ?? ''}</div>
             </div>
             <div class="row">
@@ -224,7 +224,7 @@ export const matches = {
         ${rows.length ? rows.map(m => `
           <div class="item" data-id="${m.id}">
             <div>
-              <strong>${m.home} × ${m.away}</strong>
+              <strong>${matchTitle(m)}</strong>
               <div class="muted small">${dateFmt(m.date)} · ${m.competition ?? ''} · ${teamName(m.teamId)}</div>
             </div>
             <div class="row">
