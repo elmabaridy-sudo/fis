@@ -10,6 +10,7 @@ import { BANDS } from './core/metrics.js';
 import { EVENT_TYPES } from './events.js';
 import { ratePlayer } from './analyst.js';
 import { phaseReport } from './core/phases.js';
+import { defensiveSummary } from './core/eventeng.js';
 import { formationGeometry } from './core/tactical.js';
 import { layoutLabels, labelCollisions, markersFor, arDigits } from './core/labels.js';
 import { setPieceShape, setPieceMoments, setPieceOutcomes } from './core/setpiece.js';
@@ -282,6 +283,28 @@ export const physical = {
   mount() {},
 };
 
+// #23: defensive actions are detected from possession changes and were never shown.
+// The card counts confirmed events only and names the candidates it left out, so a
+// number on this screen never includes something the analyst has not confirmed.
+export function defensiveCard(events) {
+  const dsum = defensiveSummary(events);
+  const rows = [['A', 'فريقنا'], ['B', 'الخصم']];
+  const any = dsum.A.total + dsum.B.total > 0;
+  if (!any && !dsum.candidates) {
+    return `<div class="card" style="margin-top:12px"><h3>الأفعال الدفاعية</h3>
+      <p class="muted small">مفيش فعل دفاعي مؤكد في المقطع ده. الأفعال بتتولد من تغيّر حيازة متتبع: التحام لو المسافة ≤ ١.٥ م، قطع لو الكرة متحركة ≥ ٥ م/ث والمسافة ≤ ٣ م، وغير كده استعادة.</p></div>`;
+  }
+  return `<div class="card" style="margin-top:12px">
+    <h3>الأفعال الدفاعية</h3>
+    ${any ? `<table style="margin-top:8px"><thead><tr><th>الفريق</th><th>التحامات</th><th>قطع</th><th>استعادة</th><th>فقدان</th><th>الإجمالي</th></tr></thead><tbody>
+      ${rows.map(([k, name]) => `<tr><td>${name}</td><td>${dsum[k].tackle}</td><td>${dsum[k].interception}</td><td>${dsum[k].recovery}</td><td>${dsum[k].loss}</td><td>${dsum[k].total}</td></tr>`).join('')}
+    </tbody></table>` : '<p class="muted small">مفيش فعل دفاعي مؤكد بعد.</p>'}
+    <p class="muted small" style="margin-top:6px">المصدر: تغيّر الحيازة في التتبع، والأرقام دي محسوبة من الأحداث المؤكدة بس.${
+      dsum.candidates ? ` فيه <b>${dsum.candidates}</b> لمسة تغيير حيازة لسه مرشحة ومش داخلة في الجدول — <a href="#/events">راجعها في صفحة الأحداث</a>.` : ''
+    }${dsum.unknownTeam ? ` و${dsum.unknownTeam} حدث من غير فريق معروف ما اتحسبش.` : ''}</p>
+  </div>`;
+}
+
 /* ---------------- TACTICAL ---------------- */
 export const tactical = {
   title: 'التحليل التكتيكي',
@@ -384,6 +407,8 @@ export const tactical = {
           </div>
         </div>`;
       })()}
+
+      ${defensiveCard(state.events ?? [])}
 
       <div class="card" style="margin-top:12px">
         <h3>قراءة تكتيكية من البيانات</h3>
