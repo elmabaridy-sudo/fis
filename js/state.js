@@ -64,8 +64,15 @@ export async function loadMatch() {
   const cals = await db.byIndex('calibrations', 'matchId', state.matchId);
   state.calib = cals.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))[0] ?? null;
   state.video = selectVideo(await db.byIndex('videos', 'matchId', state.matchId));
+  // #56: a match can now hold a manual track and a detector track at the same time. The
+  // newest is shown, and which one it is stays on state so the screen can say it out loud
+  // instead of picking in the dark.
   const tracks = await db.byIndex('tracks', 'matchId', state.matchId);
-  state.track = tracks.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))[0] ?? null;
+  const sorted = tracks.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
+  state.track = sorted[0] ?? null;
+  state.tracks = sorted;
+  state.trackKind = state.track ? (state.track.kind ?? 'auto') : null;
+  state.trackKinds = sorted.map(t => t.kind ?? 'auto');
   state.pitchShare = state.track ? trackPitchShare(state.track, state.match.pitch ?? { length: 105, width: 68 }) : null;
   recompute();
 }
