@@ -117,6 +117,38 @@ import * as PIPE from '../js/pipeline.js';
   near('recovered homography redraws the pitch within a pixel', worst, 0, 0.5, ' px');
 }
 
+/* ---------- 2b2. the calibration check that can actually fail ---------- */
+{
+  const inside = { frames: [{ t: 0, pos: { a: [10, 10, 1], b: [50, 34, 1] } }, { t: 1, pos: { a: [100, 60, 1], b: [1, 1, 1] } }] };
+  const mixed = { frames: [{ t: 0, pos: { a: [10, 10, 1], b: [-9, 30, 1] } }, { t: 1, pos: { a: [120, 34, 1], b: [50, 90, 1] } }] };
+  const dirty = { frames: [{ t: 0, pos: { a: [10, 10, 1], b: [NaN, 3, 1], c: null, d: [50] } }] };
+
+  const sIn = P.trackPitchShare(inside);
+  ok('a track on the pitch reports nothing off it', sIn.outside === 0 && sIn.shareOutside === 0, `${sIn.outside}/${sIn.total}`);
+  const sOut = P.trackPitchShare(mixed);
+  ok('a track off the pitch is counted as off', sOut.outside === 3 && sOut.shareOutside === 75, `${sOut.outside}/${sOut.total} = ${sOut.shareOutside}%`);
+  const sHalf = P.trackPitchShare({ frames: [{ t: 0, pos: { a: [10, 10, 1], b: [-9, 30, 1] } }] });
+  ok('half off gives 50%', sHalf.shareOutside === 50, `${sHalf.shareOutside}%`);
+  const sDirty = P.trackPitchShare(dirty);
+  ok('unreadable positions are skipped, not counted as good', sDirty.total === 1 && sDirty.inside === 1, `${sDirty.total} readable`);
+  ok('no track gives no share, never 0%', P.trackPitchShare(null).shareOutside === null);
+
+  // the banner and the coach alert: silent when the track is on the pitch, loud when it is not
+  const A = await import('../js/views-analysis.js');
+  ok('no banner when the track sits on the pitch', A.calibBanner(sIn) === '');
+  const loud = A.calibBanner(sOut);
+  ok('banner names the measured share when the track is off', loud.includes('75%') && loud.includes('خارج'), loud.slice(0, 60));
+  ok('no banner without a track', A.calibBanner(null) === '');
+
+  const C = await import('../js/views-coach.js');
+  const base = { match: { id: 'm' }, video: { name: 'v' }, calib: { rms: 0.4 }, track: { frames: [1], players: [] }, events: [{}], players: [], reports: [{}] };
+  const quiet = C.coachAlerts({ ...base, pitchShare: sIn });
+  ok('coach stays quiet when the track is on the pitch', !quiet.some(a => /خارج حدود الملعب/.test(a.text)));
+  const alarm = C.coachAlerts({ ...base, pitchShare: sOut });
+  const hit = alarm.find(a => /خارج حدود الملعب/.test(a.text));
+  ok('coach raises the bad calibration with its number', !!hit && hit.level === 'bad' && hit.text.includes('75%'), hit?.text.slice(0, 70));
+}
+
 /* ---------- 2c. camera motion ---------- */
 {
   const W = 160, H = 120;
