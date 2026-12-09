@@ -2480,6 +2480,36 @@ import * as PIPE from '../js/pipeline.js';
     src.includes('المعايرة مش متحفظة'));
 }
 
+/* ---------- a calibration belongs to one canvas grid (#48) ---------- */
+{
+  const src = [{ x: 0, y: 0 }, { x: 960, y: 0 }, { x: 960, y: 540 }, { x: 0, y: 540 }];
+  const dst = [{ x: 0, y: 0 }, { x: 105, y: 0 }, { x: 105, y: 68 }, { x: 0, y: 68 }];
+  const r = M.homographyDLT(src, dst);
+  const k = 351 / 960;
+  const H2 = M.rescaleH(r.H, k);
+  const want = M.applyH(r.H, { x: 480, y: 270 });
+  const got = M.applyH(H2, { x: 480 * k, y: 270 * k });
+  near('a calibration rescaled to another canvas width lands on the same pitch point',
+    Math.hypot(want.x - got.x, want.y - got.y), 0, 1e-9, ' m');
+  // The same test has to fail when the rescale is missing, or it proves nothing.
+  const bad = M.applyH(r.H, { x: 480 * k, y: 270 * k });
+  const off = Math.hypot(want.x - bad.x, want.y - bad.y);
+  ok('without the rescale the same tap is metres off, so the test can fail', off > 20, `${off.toFixed(1)} m off`);
+  ok('a nonsense scale gives no matrix instead of a silent identity', M.rescaleH(r.H, 0) === null && M.rescaleH(null, 2) === null);
+
+  const { readFileSync } = await import('node:fs');
+  const vv = readFileSync(new URL('../js/views-video.js', import.meta.url), 'utf8');
+  ok('a save is keyed by match and canvas width, so a second save overwrites',
+    vv.includes('id: `cal:${state.matchId}:${w}`'));
+  ok('the save writes one canvas size, not the same key twice',
+    (vv.match(/canvas: \{ w, h \}/g) || []).length === 1);
+  const st = readFileSync(new URL('../js/state.js', import.meta.url), 'utf8');
+  ok('the newest calibration wins by an explicit criterion, not [0]',
+    st.includes('cals.sort((a, b) => (b.createdAt') && !st.includes("byIndex('calibrations', 'matchId', state.matchId))[0]"));
+  ok('the loaded calibration is rescaled to the canvas it is shown on',
+    vv.includes('rescaleH(state.calib.H, w / state.calib.canvas.w)'));
+}
+
 /* ---------- summary ---------- */
 // `--all` prints every assertion with the number it measured, so a claim in the
 // status table can point at the exact line that produced it.
