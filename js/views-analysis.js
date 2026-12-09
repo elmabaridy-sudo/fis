@@ -10,6 +10,8 @@ import { BANDS } from './core/metrics.js';
 import { EVENT_TYPES } from './events.js';
 import { ratePlayer } from './analyst.js';
 import { phaseReport } from './core/phases.js';
+import { formationGeometry } from './core/tactical.js';
+import { loadEstimate } from './core/load.js';
 import { buildReport, reportHTML, eventsCSV, metricsCSV, reportJSON, buildWorkbook, buildDeck } from './report.js';
 
 const dims = () => state.match?.pitch ?? { length: 105, width: 68 };
@@ -206,6 +208,7 @@ export const physical = {
   async render() {
     if (!state.track) return requireTrack('لا توجد بيانات بدنية بدون تتبع.');
     if (!state.calib) return empty('المعايرة مطلوبة لحساب المسافات. اعاير الملعب أولًا.', '<button class="btn" data-go="video">المعايرة</button>');
+    const prof = await db.getProfile();
     const pp = state.physical?.perPlayer ?? {};
     const rows = Object.entries(pp).map(([tid, v]) => ({ tid, v, name: nameOf(tid) }))
       .filter(r => r.v.distance > 0).sort((a, b) => b.v.distance - a.v.distance);
@@ -243,8 +246,16 @@ export const physical = {
                 <td style="width:110px">${bar(r.v.distanceByBand[b.id], r.v.distance)}</td></tr>`).join('')}
               <tr><td>تسارعات</td><td class="mono">${r.v.accels}</td><td></td></tr>
               <tr><td>تباطؤات</td><td class="mono">${r.v.decels}</td><td></td></tr>
+              <tr><td>أقصى تسارع</td><td class="mono">${r.v.peakAccel ? '+' + fmt(r.v.peakAccel) + ' م/ث²' : '—'}</td><td></td></tr>
+              <tr><td>أقصى تباطؤ</td><td class="mono">${r.v.peakDecel ? '−' + fmt(-r.v.peakDecel) + ' م/ث²' : '—'}</td><td></td></tr>
               <tr><td>معدل العمل</td><td class="mono">${fmt(r.v.workRate)} م/د</td><td></td></tr>
             </tbody></table>
+            ${(() => {
+              const L = loadEstimate({ distanceByBand: r.v.distanceByBand, weightKg: prof?.weightKg, age: prof?.age });
+              return L.ok
+                ? `<div class="okbox" style="margin-top:8px">الحمل: <b>${L.kcal} كالوري</b> · مؤشر الحمل <b>${L.tl}</b> · ${L.minutes} دقيقة نشاط<br><span class="muted small">${L.note}</span></div>`
+                : `<div class="warnbox" style="margin-top:8px">${L.reason}${L.needs === 'weightKg' ? ' <a href="#settings" data-go="settings">افتح الإعدادات</a>' : ''}</div>`;
+            })()}
             ${r.v.halves ? `<p class="muted small" style="margin-top:6px">الشوط الأول ${km(r.v.halves.first.distance)} كم · الثاني ${km(r.v.halves.second.distance)} كم</p>` : ''}
           </div>`).join('')}
       </div>
@@ -281,7 +292,8 @@ export const tactical = {
         <div class="card">
           <h3>متوسط المواضع والخطوط</h3>
           <canvas id="avgPitch" class="pitch" width="820" height="530"></canvas>
-          ${f?.ok ? `<p class="muted small" style="margin-top:6px">الخطوط: ${f.lines.join(' - ')} · المسافات بين الخطوط: ${f.gaps.join(' م / ')} م</p>` : `<p class="muted small">${f?.reason ?? ''}</p>`}
+          ${f?.ok ? `<p class="muted small" style="margin-top:6px">الخطوط: ${f.lines.join(' - ')} · المسافات بين الخطوط: ${f.gaps.join(' م / ')} م</p>
+          <p class="muted small" style="margin-top:4px">الخطوط المتقطعة المرسومة على الملعب هي خطوط التشكيل التقديري نفسه — مرسومة، مش مكتوبة بس.</p>` : `<p class="muted small">${f?.reason ?? ''}</p>`}
         </div>
         <div class="card">
           <h3>عرض وعمق الفريق عبر الوقت</h3>
@@ -351,6 +363,21 @@ export const tactical = {
         c.fillStyle = 'rgba(57,217,138,.85)'; c.fill();
         c.fillStyle = '#04120b'; c.font = 'bold 10px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
         c.fillText(trackPlayers().find(p => p.id === id)?.label ?? '', m.X(a.x), m.Y(a.y));
+      }
+      const fg = formationGeometry(state.formation, ap);
+      if (fg.ok) {
+        const cols = ['rgba(57,217,138,.65)', 'rgba(90,169,255,.65)', 'rgba(255,196,61,.65)'];
+        fg.lines.forEach((line, i) => {
+          if (line.length > 1) {
+            c.beginPath();
+            line.forEach((p, j) => (j ? c.lineTo(m.X(p.x), m.Y(p.y)) : c.moveTo(m.X(p.x), m.Y(p.y))));
+            c.strokeStyle = cols[i] ?? '#9aa4b2'; c.lineWidth = 3; c.setLineDash([9, 7]); c.stroke(); c.setLineDash([]);
+          }
+          const mid = line[Math.floor(line.length / 2)];
+          c.fillStyle = cols[i] ?? '#9aa4b2'; c.font = 'bold 12px sans-serif';
+          c.textAlign = 'left'; c.textBaseline = 'middle';
+          c.fillText(`خط ${i + 1} (${line.length})`, m.X(mid.x) + 12, m.Y(mid.y));
+        });
       }
     }
     const ch = $('#shapeChart', root);
