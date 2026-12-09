@@ -21,6 +21,7 @@ import * as TAC from '../js/core/tactical.js';
 import { defensiveLine } from '../js/core/defline.js';
 import * as LB from '../js/core/labels.js';
 import * as CMP from '../js/core/composite.js';
+import * as SP from '../js/core/setpiece.js';
 import * as CAM from '../js/core/cammotion.js';
 import * as TR from '../js/tracker.js';
 import * as EV from '../js/events.js';
@@ -1633,6 +1634,35 @@ import * as TM from '../js/core/trackmerge.js';
     && c6.calls.filter(x => x[0] === 'arc').length === 1);
   const c7 = fakeCtx();
   ok('no points means no dots', CMP.drawTracks(c7, 960, 540, { points: [] }) === false && c7.calls.length === 0);
+
+  // #18: set-piece positioning, measured in metres from tracked points.
+  const spFrame = { pos: {}, team: {}, ball: [100, 34] };
+  // six attackers inside the box (goal at x=105), three queued for the second ball
+  const inBoxXY = [[100, 22], [100, 30], [100, 38], [100, 46], [96, 26], [96, 42]];
+  const secondXY = [[85, 20], [82, 34], [80, 50]];
+  inBoxXY.forEach(([x, y], i) => { spFrame.pos['a' + i] = [x, y, 0.9]; spFrame.team['a' + i] = 'A'; });
+  secondXY.forEach(([x, y], i) => { spFrame.pos['a' + (10 + i)] = [x, y, 0.9]; spFrame.team['a' + (10 + i)] = 'A'; });
+  const sp = SP.setPieceShape(spFrame, { team: 'A', attackDir: 1 });
+  // 4 players sit 5 m from the goal line, but only 2 of them are also inside
+  // the six-yard width (±9.16 m); the other 2 are box only. 3 are queued for
+  // the second ball.
+  ok('six-yard and box counts are measured', sp.ok && sp.inBox === 6 && sp.sixYard === 2, JSON.stringify(sp));
+  ok('second-ball zone is counted separately', sp.ok && sp.secondBall === 3, 'second=' + sp.secondBall);
+  ok('nearest player to the ball is measured in metres', sp.ok && sp.nearestToBall && sp.nearestToBall.m > 0, JSON.stringify(sp.nearestToBall));
+  ok('a packed box reports its spread', sp.ok && sp.inBoxSpread > 0, 'spread=' + sp.inBoxSpread);
+  // and it must fail when there is not enough tracking to say anything
+  const thin = { pos: { a0: [100, 34, 0.9] }, team: { a0: 'A' } };
+  // teams usually live in track.players, not in each frame
+  const spTeams = SP.setPieceShape({ pos: spFrame.pos, ball: [100, 34] }, { team: 'A', teams: Object.fromEntries(Object.keys(spFrame.pos).map(id => [id, 'A'])) });
+  ok('team map from the track is used when frames carry no team', spTeams.ok && spTeams.inBox === 6, JSON.stringify(spTeams).slice(0, 80));
+  const spBad = SP.setPieceShape(thin, { team: 'A' });
+  ok('set-piece shape refuses with too few tracked players', spBad.ok === false && /محتاج/.test(spBad.reason), spBad.reason);
+  const moments = SP.setPieceMoments(
+    [{ type: 'corner', t: 10 }, { type: 'pass', t: 11 }, { type: 'free_kick', t: 30 }],
+    [{ t: 10.1, pos: {}, team: {} }],
+  );
+  ok('only set-piece types become moments', moments.length === 2 && moments[0].type === 'corner', JSON.stringify(moments.map(m => m.type)));
+  ok('a moment without a tracked frame says so', moments[1].frame === null && /مفيش إطار/.test(moments[1].reason), moments[1].reason);
 }
 
 /* ---------- centre line on the video, chart animation ---------- */
