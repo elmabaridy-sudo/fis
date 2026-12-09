@@ -1,5 +1,5 @@
 // FIS service worker: caches the whole app shell so it runs with no network.
-const VERSION = 'fis-v1.6.37';
+const VERSION = 'fis-v1.6.38';
 // The AI runtime and the model are large, so they are not precached with the shell:
 // they are cached the first time the detection screen actually loads them, and kept
 // across app updates so the feature keeps working offline afterwards.
@@ -10,7 +10,7 @@ const ASSETS = [
   'js/app.js', 'js/db.js', 'js/state.js', 'js/ui.js', 'js/views.js', 'js/views-video.js',
   'js/views-analysis.js', 'js/views-coach.js', 'js/tracker.js', 'js/events.js', 'js/analyst.js', 'js/report.js',
   'js/integrations.js', 'js/detect.js', 'js/views-detect.js', 'js/views-access.js', 'js/clip.js', 'js/access.js', 'js/pipeline.js', 'js/views-live.js', 'js/core/yolo.js',
-  'js/core/math.js', 'js/core/pitch.js', 'js/core/metrics.js', 'js/core/load.js', 'js/core/overlay.js', 'js/core/highlights.js', 'js/core/composite.js', 'js/core/trackmerge.js', 'js/core/heatmap.js', 'js/core/tactical.js',
+  'js/core/math.js', 'js/core/pitch.js', 'js/core/metrics.js', 'js/core/load.js', 'js/core/overlay.js', 'js/core/highlights.js', 'js/core/composite.js', 'js/core/trackmerge.js', 'js/core/heatmap.js', 'js/core/tactical.js', 'js/core/defline.js',
   'js/core/phases.js', 'js/core/ooxml.js', 'js/core/cammotion.js', 'js/core/balltrack.js', 'js/core/ballpath.js', 'js/core/eventeng.js', 'js/core/qcheck.js', 'js/core/groundtruth.js', 'js/views-groundtruth.js', 'js/core/eventheat.js', 'js/core/playertrack.js', 'js/core/xg.js', 
 ];
 
