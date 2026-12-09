@@ -835,6 +835,16 @@ export const video = {
             vel: velBefore,
             travelFrames: Math.max(1, Math.min(3, lostRun)),
           });
+          // A blob behind the direction he was running is a team-mate, not him.
+          // Taking it would hand the identity over silently; reporting lost is
+          // the honest answer, and the analyst can see it on the frame.
+          if (back && back.suspect) {
+            pendingRefind = null; unsure++; lastWasLost = true;
+            steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: true, shift });
+            drawBox(box, 'lost');
+            if (lostRun > 6) break;
+            continue;
+          }
           if (back) {
             pendingRefind = 3;
             const nb = { x: Math.round(back.cx - box.w / 2), y: Math.round(back.cy - box.h / 2), w: box.w, h: box.h };
