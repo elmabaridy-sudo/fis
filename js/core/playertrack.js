@@ -276,7 +276,7 @@ export function trackColorStep(rgba, w, h, prevBox, key, opts = {}) {
   const extent = blobExtent(mask, w, h, box);
   const gate = identityOk(prevBox, box, frac, {
     maxJump, minScore: opts.minScore, refScore,
-    vel: opts.vel, prevExtent: opts.prevExtent, extent,
+    vel: opts.vel, prevExtent: opts.prevExtent, extent, shift: opts.shift,
   });
   return {
     box,
@@ -561,7 +561,7 @@ export function trackMetres(steps, H, opts = {}) {
  * rather than silently hopping to a team-mate.
  */
 export function identityOk(prevBox, box, score, opts = {}) {
-  const { maxJump = 1.0, refScore = null, vel = null, prevExtent = null, extent = null } = opts;
+  const { maxJump = 1.0, refScore = null, vel = null, prevExtent = null, extent = null, shift = null } = opts;
   // A player box at broadcast resolution is only ~9% shirt pixels: the rest is
   // grass, skin and shorts. So the density floor is relative to the density
   // measured when the player was picked, never an absolute constant.
@@ -576,9 +576,22 @@ export function identityOk(prevBox, box, score, opts = {}) {
   if (refScore != null && score < refScore * 0.45) return { ok: false, reason: 'thinned', jump, score };
   // Direction: a player running one way does not switch to running the other
   // way between two frames. A window that does is a different player.
-  if (vel && Math.hypot(vel.x, vel.y) >= 2 && Math.hypot(dcx, dcy) >= 2) {
-    const cos = (dcx * vel.x + dcy * vel.y) / (Math.hypot(dcx, dcy) * Math.hypot(vel.x, vel.y));
-    if (cos < -0.3) return { ok: false, reason: 'reversed', jump, score, cos };
+  // The step and the velocity have to be in the SAME frame of reference: the
+  // velocity is world-frame (the camera's shift is already taken out of it), so
+  // the step must be too. Comparing the raw screen step against a compensated
+  // velocity made a panning camera look like a reversal: on the Commons clip
+  // the picture moved 7.1 px while he moved 5, the step read as -2.1 against a
+  // velocity of -2.4, and cos came out -1. Both sides are also measured in body
+  // heights, not pixels, so the same gate means the same thing at 390 and 960.
+  if (vel) {
+    const sdx = shift ? (shift.dx || 0) : 0, sdy = shift ? (shift.dy || 0) : 0;
+    const wdx = dcx - sdx, wdy = dcy - sdy;
+    const minMove = 0.1 * hRef;
+    const stepMag = Math.hypot(wdx, wdy), velMag = Math.hypot(vel.x, vel.y);
+    if (stepMag >= minMove && velMag >= minMove) {
+      const cos = (wdx * vel.x + wdy * vel.y) / (stepMag * velMag);
+      if (cos < -0.3) return { ok: false, reason: 'reversed', jump, score, cos };
+    }
   }
   // A merge: two players in the same kit crossing make one wide blob. While it
   // is wide the box follows the middle of two men, so the identity is not known
