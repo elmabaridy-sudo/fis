@@ -24,6 +24,7 @@ const DEFAULT = {
   maxSpeed: 140,
   globalTol: 4,       // px/frame: closer than this to the camera motion = background
   minFrames: 3,       // three linked sightings before anything is reported
+  grassMin: 0.45,     // the blob must sit on grass, not in the crowd or on a board
 };
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -76,6 +77,23 @@ export function estimateShift(a, b, maxShift = DEFAULT.maxShift, factor = 8) {
   return best;
 }
 
+// How much of the square around a point is grass. A ball is surrounded by pitch;
+// a speck in the crowd or on an advertising board is not.
+export function grassShare(rgba, w, h, cx, cy, radius = 10) {
+  let green = 0, total = 0;
+  for (let y = cy - radius; y <= cy + radius; y++) {
+    if (y < 0 || y >= h) continue;
+    for (let x = cx - radius; x <= cx + radius; x++) {
+      if (x < 0 || x >= w) continue;
+      const i = (y * w + x) * 4;
+      const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+      total++;
+      if (g > 55 && g > r * 1.1 && g > b * 1.1) green++;
+    }
+  }
+  return total ? green / total : 0;
+}
+
 // Small bright round blobs in one frame. Connected components over the pixels
 // that pass the brightness/saturation test, then a shape filter that rejects
 // lines (pitch markings) and big bright areas (shirts, heads, the crowd).
@@ -122,14 +140,26 @@ export function whiteBlobs(rgba, w, h, opts = {}) {
       const fill = area / (bw * bh);
       if (fill < o.fillMin) continue;
       const cx = Math.round(sx / area), cy = Math.round(sy / area);
-      // A blob sitting on a pitch line has a long bright run through its centre.
-      let run = 0;
+      // A blob sitting on a pitch line has a long bright run through its centre,
+      // horizontally or vertically: the markings run in both directions.
+      let runX = 0, runY = 0;
       for (let k = cx - 6; k <= cx + 6; k++) {
         if (k < 0 || k >= w) continue;
-        if (bright((cy * w + k) * 4)) run++;
+        if (bright((cy * w + k) * 4)) runX++;
       }
-      if (run > Math.max(3, bw * o.lineRun)) continue;
-      blobs.push({ x: cx, y: cy, area, w: bw, h: bh, fill: Math.round(fill * 100) / 100 });
+      for (let k = cy - 6; k <= cy + 6; k++) {
+        if (k < 0 || k >= h) continue;
+        if (bright((k * w + cx) * 4)) runY++;
+      }
+      const runLim = Math.max(3, bw * o.lineRun);
+      if (runX > runLim || runY > runLim) continue;
+      // A ball sits on grass. The crowd, the advertising boards and the stands are
+      // full of small bright specks that are not green around them, so the pixels
+      // around the blob decide: measured on a real clip, this is what kept a path
+      // in the stands and a path on the touchline from being called a ball.
+      const share = grassShare(rgba, w, h, cx, cy, 10);
+      if (share < o.grassMin) continue;
+      blobs.push({ x: cx, y: cy, area, w: bw, h: bh, fill: Math.round(fill * 100) / 100, grass: Math.round(share * 100) / 100 });
     }
   }
   return blobs;
