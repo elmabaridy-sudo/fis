@@ -155,7 +155,18 @@ export function quadSanity(pts, w, h) {
   return { ok: true, area };
 }
 
-const AN_W = 960;           // analysis canvas width (all image coords live here)
+const AN_W = 960;           // cap on the analysis canvas width (all image coords live here)
+const AN_MIN_W = 320;       // floor: below this the player is too few pixels to track
+// The analysis canvas follows the width the video is actually shown at, capped at
+// AN_W. A 390-wide phone was paying for 960x540 of pixels it never displays:
+// measured 84.5 ms/frame at 960x540 vs 36.8 ms at 390x219, with the same 60/60
+// confident frames and 1.7 -> 2.5 px centre error on a 30 px wide player.
+// CSS pixels on purpose: the cost is per analysis pixel, and a phone's 2.6x DPR
+// would put us straight back at 960.
+function analysisWidth() {
+  const shown = videoEl && videoEl.clientWidth ? videoEl.clientWidth : AN_W;
+  return Math.max(AN_MIN_W, Math.min(AN_W, Math.round(shown)));
+}
 let ctx = null, videoEl = null, canvasEl = null, running = false, cancelRun = false;
 let seeds = [];             // {id,label,team,playerId,x,y,kind}
 let calibPts = [];          // {x,y}
@@ -312,14 +323,33 @@ export const video = {
     // after the video's metadata arrived threw "Cannot access 'dragIdx' before
     // initialization" and the calibration overlay stayed blank.
     let dragIdx = -1;
+    // Size the analysis canvas to the video's displayed width. Points the user
+    // already placed are in the old pixel grid, so they are scaled with it rather
+    // than thrown away; the homography is rebuilt from the scaled corners.
+    const applyAnalysisSize = () => {
+      if (!canvasEl || !videoEl || !videoEl.videoWidth || !document.body.contains(canvasEl)) return;
+      const w = analysisWidth();
+      const k = canvasEl.width ? w / canvasEl.width : 1;
+      if (k !== 1) {
+        calibPts = calibPts.map(p => ({ x: p.x * k, y: p.y * k }));
+        seeds = seeds.map(s => ({ ...s, x: s.x * k, y: s.y * k }));
+      }
+      canvasEl.width = w;
+      canvasEl.height = Math.round(w * videoEl.videoHeight / videoEl.videoWidth);
+      canvasEl._H = null;
+      ctx = canvasEl.getContext('2d');
+      syncOverlay(root, videoEl);
+      if (calibPts.length === 4) finishCalib();
+      drawFrame();
+    };
     if (state.video && state.video.blob instanceof Blob) {
       const url = URL.createObjectURL(state.video.blob);
       videoEl.src = url;
       videoEl.addEventListener('loadedmetadata', async () => {
         const dur = await videoDuration(videoEl);
-        const h = Math.round(AN_W * videoEl.videoHeight / videoEl.videoWidth);
-        canvasEl.height = h;
-        syncOverlay(root, videoEl);
+        applyAnalysisSize();
+        window.addEventListener('resize', applyAnalysisSize);
+        window.addEventListener('orientationchange', applyAnalysisSize);
         if (!$('#trTo').value) {
           if (dur > 0) $('#trTo').value = Math.floor(dur);
           else toast('لم يتمكن المتصفح من قراءة مدة الفيديو — اكتب نهاية المقطع بالثواني قبل التتبع', 'warn', 6000);
