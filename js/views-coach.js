@@ -5,7 +5,7 @@
 
 import * as db from './db.js';
 import { state, setMatch } from './state.js';
-import { $, $$, el, toast, fmt, km, dateFmt, timeFmt, kpi, empty } from './ui.js';
+import { $, $$, el, toast, fmt, km, dateFmt, timeFmt, kpi, empty, matchTitle } from './ui.js';
 import { phaseReport } from './core/phases.js';
 
 const dims = () => state.match?.pitch ?? { length: 105, width: 68 };
@@ -100,7 +100,7 @@ export const coach = {
         <h3>جلسات التحليل</h3>
         ${rows.length ? `<table style="margin-top:8px"><thead><tr><th>المباراة</th><th>التاريخ</th><th>أحداث</th><th>تتبع</th><th></th></tr></thead><tbody>
           ${rows.map(r => `<tr>
-            <td>${r.m.home ?? '—'} × ${r.m.away ?? '—'}</td>
+            <td>${matchTitle(r.m)}</td>
             <td>${dateFmt(r.m.date)}</td>
             <td>${r.events}</td>
             <td>${r.track ? 'محفوظ' : 'لا'}</td>
