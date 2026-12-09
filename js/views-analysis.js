@@ -1,4 +1,5 @@
 // Analysis screens: heatmaps, physical, tactical, set pieces, comparison, reports.
+import { readAll } from './core/guard.js';
 import * as db from './db.js';
 import { state, heatFor, passingNet, superiorityMap, recompute } from './state.js';
 import { $, $$, el, toast, fmt, km, timeFmt, empty, confBadge, kpi, download, bar } from './ui.js';
@@ -58,7 +59,7 @@ export const heat = {
     const hasTrack = !!(state.track?.frames?.length);
     const placed = eventPoints(state.events, { dims: dims() }).points.length;
     if (!hasTrack && !placed) {
-      return empty('مفيش خرايط لسه: مفيش تتبع آلي، ومفيش أحداث مسجّلة بمكان على الملعب. سجّل حدث وانت بتضغط على مكانه في الفيديو، والخريطة هتتكوّن منه.',
+      return empty('لسه مفيش تتبع على المباراة دي — اعمل تتبع لاعب الأول. مفيش كمان أحداث مسجّلة بمكان على الملعب؛ سجّل حدث وانت بتضغط على مكانه في الفيديو والخريطة هتتكوّن منه.',
         '<button class="btn" data-go="video">تحليل الفيديو</button>');
     }
     let sel = state._heatSel ?? (hasTrack ? 'team' : 'events');
@@ -90,9 +91,13 @@ export const heat = {
   },
   mount(root) {
     const paint = () => {
-      const sel = $('#heatSel', root).value;
-      const half = $('#heatHalf', root).value;
-      const cv = $('#heatCanvas', root);
+      // The empty state has no controls; reading them here used to throw and the
+      // page showed a crash instead of the explanation.
+      const els = readAll($, root, ['#heatSel', '#heatHalf', '#heatCanvas']);
+      if (!els) return;
+      const sel = els['#heatSel'].value;
+      const half = els['#heatHalf'].value;
+      const cv = els['#heatCanvas'];
       const c = cv.getContext('2d');
       drawPitch(c, cv.width, cv.height, dims(), { showGrid: true, gridCell: 10 });
       const m = pitchMapper(cv.width, cv.height, dims());
