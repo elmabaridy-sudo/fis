@@ -2,8 +2,8 @@
 import * as db from './db.js';
 import { state, boot as bootState, loadMatch } from './state.js';
 import { $, toast, matchTitle } from './ui.js';
-import { shouldAutoBackup } from './core/backup.js';
-import { backupDownload } from './backup-file.js';
+import { shouldAutoBackup } from './core/backup-policy.js';
+import { backupDownload } from './backup-io.js';
 import { seedIntegrations } from './integrations.js';
 import * as core from './views.js';
 import * as vid from './views-video.js';
