@@ -1403,6 +1403,40 @@ import * as GT from '../js/core/groundtruth.js';
   ok('nothing asked for gives null', G.readAll(make(['#a']), null, []) === null);
 }
 
+/* ---------- screens whose render can be an empty state still mount cleanly ---------- */
+{
+  const VA = await import('../js/views-analysis.js');
+  const ST = await import('../js/state.js');
+  const saved = { players: ST.state.players, events: ST.state.events, physical: ST.state.physical };
+  // Two players, because the compare page only reads the selects while it has players to look up.
+  ST.state.players = [{ id: 'p1', name: 'أحمد', trackId: 't1' }, { id: 'p2', name: 'كريم', trackId: 't2' }];
+  ST.state.events = [];
+  ST.state.physical = null;
+
+  // The render returned "pick a match / no tracking yet", so none of the controls exist.
+  const blank = { querySelector: () => null, querySelectorAll: () => [] };
+  const mountQuiet = (view) => { try { view.mount(blank); return null; } catch (e) { return e; } };
+  const eHeat = mountQuiet(VA.heat);
+  ok('heat page mounts on its empty state instead of crashing', eHeat === null, eHeat && eHeat.message);
+  const eCmp = mountQuiet(VA.compare);
+  ok('compare page mounts on its empty state instead of crashing', eCmp === null, eCmp && eCmp.message);
+
+  // The guard must not have disabled the page when the controls are there.
+  const out = { innerHTML: '' };
+  const nodes = {
+    '#c1': { value: 'p1' }, '#c2': { value: 'p2' },
+    '#doCompare': { addEventListener() {} }, '#cmpOut': out,
+  };
+  const full = { querySelector: (sel) => nodes[sel] ?? null, querySelectorAll: () => [] };
+  let eFull = null;
+  try { VA.compare.mount(full); } catch (e) { eFull = e; }
+  ok('compare page still renders the table when the controls are present',
+    eFull === null && out.innerHTML.includes('أحمد') && out.innerHTML.includes('كريم'),
+    eFull ? eFull.message : `html ${out.innerHTML.length} chars`);
+
+  ST.state.players = saved.players; ST.state.events = saved.events; ST.state.physical = saved.physical;
+}
+
 /* ---------- summary ---------- */
 const failed = results.filter(r => r[0] === 'FAIL');
 for (const [st, name, detail] of results) {
