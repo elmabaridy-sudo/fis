@@ -6,8 +6,8 @@ import { $, $$, el, toast, modal, fmt, km, dateFmt, bytes, kpi, empty, download 
 import { answer, SAMPLE_QUESTIONS } from './analyst.js';
 import { CATEGORIES, STATUSES, seedIntegrations, stats as intStats } from './integrations.js';
 import { EVENT_TYPES } from './events.js';
-import { backupLevel, backupAgeDays } from './core/backup.js';
-import { backupDownload, backupShare, canShareFile } from './backup-file.js';
+import { backupLevel, backupAgeDays } from './core/backup-policy.js';
+import { backupDownload, backupShare, canShareFile } from './backup-io.js';
 
 const POSITIONS = ['حارس مرمى', 'ظهير أيمن', 'ظهير أيسر', 'قلب دفاع', 'وسط مدافع', 'وسط', 'صانع ألعاب', 'جناح أيمن', 'جناح أيسر', 'مهاجم'];
 
