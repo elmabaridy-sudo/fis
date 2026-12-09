@@ -48,6 +48,13 @@ function drawFrameStrip(ctx, steps, width, height) {
     const s = steps[i];
     ctx.fillStyle = s.lost ? '#ff5252' : (s.unsure ? '#f0b429' : (s.w > 0 ? '#3ddc97' : '#555'));
     ctx.fillRect(i * bw, y, Math.max(1, bw), h);
+    // #49: a frame where he was found again is a different event from a frame that was
+    // merely unsure — the identity may have changed there. It gets its own mark above
+    // the bar, so a re-acquisition is visible on the timeline and not only in the text.
+    if (s.reason === 'refind') {
+      ctx.fillStyle = '#4aa8ff';
+      ctx.fillRect(i * bw, y - h * 1.6, Math.max(2, bw), h * 1.4);
+    }
   }
 }
 
