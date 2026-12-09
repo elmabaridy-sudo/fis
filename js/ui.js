@@ -89,6 +89,7 @@ export function empty(msg, action = '') {
 }
 
 // Draw a small pitch preview with dots (used in lists and cards).
+// unused — kept for future integration, see docs/DEAD-CODE-AUDIT.md
 export function pitchThumb(canvas, { dots = [], lines = true, w = 300, h = 194 } = {}) {
   const dpr = window.devicePixelRatio || 1;
   canvas.width = w * dpr; canvas.height = h * dpr;
