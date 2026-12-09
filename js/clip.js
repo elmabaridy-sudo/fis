@@ -117,7 +117,10 @@ export async function exportClip(opts) {
     if (inIntro) {
       drawTitleCard(ctx, w, h, titleCard);
     } else if (inOutro) {
-      drawEndCard(ctx, w, h, endCard);
+      // #37: the outro's chart grows with the outro itself, so the numbers move
+      // instead of appearing as a still picture.
+      const p = outro > 0 ? Math.min(1, Math.max(0, (elapsed - (total - outro)) / outro)) : 1;
+      drawEndCard(ctx, w, h, { ...endCard, progress: p });
     } else {
       if (header?.length) drawHeader(ctx, w, header);
       if (tracks?.length) {
