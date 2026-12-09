@@ -78,6 +78,22 @@ export function fitText(ctx, text, maxWidth, fontPx) {
   return { text: cut + ell, truncated: true, width: textWidth(ctx, cut + ell, fontPx) };
 }
 
+// Arabic letters. A value without any is a Latin/digit run, and inside an
+// Arabic sentence the bidi algorithm will reorder its hyphen-separated parts
+// (4-4-2 came out 2-4-4 on the frame), so those values are wrapped in an LTR
+// isolate. Values that already read right-to-left are left exactly as written.
+const ARABIC = /[\u0600-\u06FF]/;
+
+export function hasArabic(text) {
+  return ARABIC.test(String(text ?? ''));
+}
+
+export function ltrIsolateIfNeeded(text) {
+  const t = String(text ?? '').trim();
+  if (!t || hasArabic(t)) return t;
+  return '\u2066' + t + '\u2069';
+}
+
 function plate(ctx, x, y, w, h, alpha = PLATE_ALPHA) {
   ctx.fillStyle = PLATE;
   ctx.globalAlpha = alpha;
@@ -126,6 +142,15 @@ export function headerLines(lines, max = 2) {
   return (lines ?? []).map(s => String(s ?? '').trim()).filter(Boolean).slice(0, max);
 }
 
+// Where one header line sits: right-aligned inside the safe margin, which is how
+// Arabic reads, and short enough to end before the far margin.
+export function headerLayout(ctx, w, line, fontPx) {
+  const maxW = w - safeMargin(w) * 2;
+  const fit = fitText(ctx, line, maxW, fontPx);
+  const right = w - safeMargin(w);
+  return { text: fit.text, right, left: right - fit.width, truncated: fit.truncated };
+}
+
 // Header band at the top of the frame: solid plate, every line inside the safe
 // margin, ellipsis instead of running off the edge. Returns the band height in
 // pixels (0 when there is nothing to write, so the frame is left untouched).
@@ -136,10 +161,9 @@ export function drawHeader(ctx, w, lines) {
   const rowH = Math.round(fontPx * 1.6);
   const band = rowH * rows.length;
   plate(ctx, 0, 0, w, band, 0.90);
-  const maxW = w - safeMargin(w) * 2;
   rows.forEach((line, i) => {
-    const fit = fitText(ctx, line, maxW, fontPx);
-    write(ctx, fit.text, safeMargin(w), rowH * (i + 0.5), fontPx, INK, 'left');
+    const lay = headerLayout(ctx, w, line, fontPx);
+    write(ctx, lay.text, lay.right, rowH * (i + 0.5), fontPx, INK, 'right');
   });
   return band;
 }
@@ -206,7 +230,8 @@ export function drawLowerThird(ctx, w, h, entry) {
     write(ctx, fit.text, x, b.y + pad + f.label * 0.65, f.label, INK_SOFT, 'left');
   }
   if (value) {
-    const fit = fitText(ctx, value, maxW, f.value);
+    const shown = ltrIsolateIfNeeded(value);
+    const fit = fitText(ctx, shown, maxW, f.value);
     write(ctx, fit.text, x, b.y + b.h - pad - f.value * 0.65, f.value, INK, 'left', true);
   }
   return true;
@@ -241,7 +266,7 @@ export function endCardLines(stats, max = 4) {
   for (const s of stats ?? []) {
     const label = String(s?.label ?? '').trim();
     const value = String(s?.value ?? '').trim();
-    if (label && value) rows.push(`${label}: ${value}`);
+    if (label && value) rows.push(`${label}: ${ltrIsolateIfNeeded(value)}`);
     if (rows.length >= max) break;
   }
   return rows;
