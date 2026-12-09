@@ -1403,6 +1403,17 @@ import * as GT from '../js/core/groundtruth.js';
   ok('nothing asked for gives null', G.readAll(make(['#a']), null, []) === null);
 }
 
+/* ---------- what a JSON backup carries ---------- */
+{
+  const DB = await import('../js/db.js');
+  const stores = DB.backupStores();
+  ok('a backup carries the tracking, so the analysis survives a restore', stores.includes('tracks'), stores.join(','));
+  ok('a backup leaves out the video blob, which cannot ride in JSON', !stores.includes('videos'));
+  ok('a backup carries every other store',
+    Object.keys(DB.STORES).filter(n => n !== 'videos').every(n => stores.includes(n)),
+    `${stores.length} of ${Object.keys(DB.STORES).length}`);
+}
+
 /* ---------- screens whose render can be an empty state still mount cleanly ---------- */
 {
   const VA = await import('../js/views-analysis.js');
