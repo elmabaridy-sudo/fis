@@ -87,6 +87,7 @@ export function stepRun(st, frame) {
     pred, radius: st.legacyRadius ? undefined : radius, distancePenalty: st.distancePenalty,
     template: st.template, shapeWeight: st.shapeWeight, sizeWeight: st.sizeWeight,
     refScore: st.refScore, vel: st.vel, prevExtent: st.prevExt,
+    shift: st.camComp && shift ? { dx: sx, dy: sy } : null,
   });
   if (st.mergedHold) { r.lost = true; r.reason = 'merged'; }
   // A player does not teleport. Right around a crossing the search window holds
