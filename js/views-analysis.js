@@ -287,6 +287,10 @@ export const tactical = {
         ${kpi('عرض الفريق', shape ? fmt(shape.width) + ' م' : '—')}
         ${kpi('عمق الفريق', shape ? fmt(shape.depth) + ' م' : '—')}
         ${kpi('التراص', shape ? fmt(shape.compactness) + ' م' : '—')}
+        ${kpi('خط الدفاع (آخر لاعب)', shape?.line?.ok ? fmt(shape.line.depth) + ' م' : '—',
+          shape?.line?.ok
+            ? `${shape.line.linePlayers} لاعب على الخط · عرض ${fmt(shape.line.span)} م · تذبذب ${fmt(shape.line.depthSd)} م`
+            : (shape?.line?.reason ?? ''))}
       </div>
 
       <div class="grid g2" style="margin-top:12px">
@@ -344,6 +348,8 @@ export const tactical = {
         <h3>قراءة تكتيكية من البيانات</h3>
         <ul class="small" style="line-height:2;padding-right:16px">
           ${shape ? `<li>كتلة الفريق تقع عند ${shape.blockHeight}% من طول الملعب (${shape.blockHeight > 55 ? 'مرتفعة' : shape.blockHeight > 40 ? 'متوسطة' : 'منخفضة'}).</li>` : ''}
+          ${shape?.line?.ok ? `<li>خط الدفاع (آخر لاعب) عند ${fmt(shape.line.depth)} م من مرماه (تذبذب ${fmt(shape.line.depthSd)} م)، وعلى الخط ${shape.line.linePlayers} لاعب بعرض ${fmt(shape.line.span)} م.</li>` : (shape?.line?.reason ? `<li>${shape.line.reason}</li>` : '')}
+
           ${shape ? `<li>عرض ${fmt(shape.width)} م ± ${fmt(shape.widthSd)} — ${shape.width > 42 ? 'فريق يلعب بعرض كبير ويستغل الأطراف' : 'فريق يلعب بمساحة ضيقة ويميل للعمق'}.</li>` : ''}
           ${f?.ok ? `<li>تقدير التشكيل ${f.shape} من متوسط مواضع ${f.players ?? state.track.players.length} لاعبًا متتبعًا.</li>` : ''}
           ${state.occupancy ? `<li>تغطية المساحات ${state.occupancy.coveragePct}% من خلايا الملعب، وثلث هجومي ${state.occupancy.third.att}%.</li>` : ''}
