@@ -816,11 +816,21 @@ export const video = {
     let ptRibbon = null;
     const ptStatus = (msg, kind) => {
       const n = $('#ptStatus', root); if (!n) return;
+      // #46: the same message twice looked like a dead screen — the text did not move,
+      // so a second tap on the same wrong spot read as "nothing happened". A repeat
+      // blinks once, which is the visible proof that the tap landed.
+      const same = n.textContent === msg;
       n.textContent = msg;
       n.style.color = kind === 'bad' ? '#ff8a80' : (kind === 'ok' ? '#3ddc97' : '');
+      if (same) {
+        n.style.transition = 'none'; n.style.opacity = '0.25';
+        requestAnimationFrame(() => { n.style.transition = 'opacity .25s'; n.style.opacity = '1'; });
+      }
     };
     async function frameRGBA(t) {
-      if (t != null) await seek(videoEl, t);
+      // #46: a seek that never fired its event hung this await, and a hung run left
+      // ptRun set for the rest of the session. Bounded, so the loop always moves on.
+      if (t != null) await Promise.race([seek(videoEl, t), new Promise(r => setTimeout(r, 3000))]);
       ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
       const img = ctx.getImageData(0, 0, canvasEl.width, canvasEl.height);
       return { rgba: img.data, w: canvasEl.width, h: canvasEl.height };
@@ -896,6 +906,10 @@ export const video = {
       trail = run.trail;
       const stopBtn = $('#ptStop', root); if (stopBtn) stopBtn.style.display = '';
       ptStatus(`بيتتبع… 0 من ${total} إطار`);
+      // #46: nothing cleared ptRun when the run threw or when one of its seeks never
+      // fired. A stuck ptRun then made every later tap on the video return without a
+      // word, which reads as a dead screen. The flag is cleared in finally, always.
+      try {
       while (!run.done) {
         if (ptRun.stop || cancelRun) break;
         const f = await frameRGBA(t0 + run.i / fps);
@@ -994,9 +1008,18 @@ export const video = {
       // last tracked frame was 5.92 s). The snapshot is the frame the run ended on, so the trail
       // sits on the right picture and a finished run is never an empty canvas.
       drawTrailSnapshot();
+      } catch (err) {
+        ptStatus('التتبع اتوقف: ' + (err?.message || err), 'bad');
+      } finally {
+        ptRun = null;
+        if (stopBtn) stopBtn.style.display = 'none';
+      }
     }
     videoEl?.addEventListener('pointerdown', (e) => {
-      if (ptRun || !canvasEl || !canvasEl.width) return;
+      // #46: every early return here used to be silent, so a tap that could not
+      // start a run looked exactly like a dead screen. Each one says why now.
+      if (ptRun) { ptStatus('فيه تتبع شغال دلوقتي — استنى يخلص أو دوس «إيقاف».', 'bad'); return; }
+      if (!canvasEl || !canvasEl.width) { ptStatus('الفيديو لسه مش جاهز للتحليل — استنى ثانية وجرب تاني.', 'bad'); return; }
       const pt = videoPoint(e.clientX, e.clientY, videoEl.getBoundingClientRect(),
         videoEl.videoWidth, videoEl.videoHeight, videoEl.videoWidth, videoEl.videoHeight);
       if (!pt) { ptStatus('النقرة كانت بره صورة الفيديو.', 'bad'); return; }
