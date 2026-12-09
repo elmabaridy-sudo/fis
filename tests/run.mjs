@@ -799,6 +799,59 @@ import * as PIPE from '../js/pipeline.js';
   const rec = EE.detectDefensiveActions(recoveryFrames, D, { attackDir: 1, players: [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }] });
   ok('a change far from the passer is a recovery, not a tackle', rec.some(e => e.type === 'recovery') && !rec.some(e => e.type === 'tackle'), JSON.stringify(rec.map(e => e.type)));
 
+  // ---- fouls and clearances: built long ago, wired to the candidate list only now
+  const P2 = [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }, { id: 'c1', team: 'A' }];
+  const foulFrames = [
+    { t: 0, pos: { a1: [10.5, 20, 0.9], b1: [40, 20, 0.9], c1: [60, 20, 0.9] }, ball: [10, 20, 0.9] },
+    { t: 0.2, pos: { a1: [10.5, 20, 0.9], b1: [40, 20, 0.9], c1: [60, 20, 0.9] }, ball: [10, 20, 0.9] },
+    { t: 0.4, pos: { a1: [10.5, 20, 0.9], b1: [40, 20, 0.9], c1: [60, 20, 0.9] }, ball: [10, 20, 0.9] },
+    { t: 0.6, pos: { a1: [10.5, 20, 0.9], b1: [11, 20, 0.9], c1: [60, 20, 0.9] }, ball: [11, 20, 0.9] },
+    { t: 0.8, pos: { a1: [10.5, 20, 0.9], b1: [11, 20, 0.9], c1: [60, 20, 0.9] }, ball: [11, 20, 0.9] },
+  ];
+  const foul = EE.detectFoulCandidates(foulFrames, D, { players: P2 });
+  ok('ball taken 0.5 m away from a carrier who stopped is a foul candidate', foul.length === 1 && foul[0].type === 'foul', JSON.stringify(foul.map(e => e.type)));
+  ok('the foul candidate carries its evidence and needs confirmation', foul[0]?.needsConfirmation === true && /احتمال خطأ/.test(foul[0]?.evidence ?? ''));
+
+  const farTake = [
+    { t: 0, pos: { a1: [10.5, 20, 0.9], b1: [18.5, 20, 0.9], c1: [60, 20, 0.9] }, ball: [10, 20, 0.9] },
+    { t: 0.2, pos: { a1: [10.5, 20, 0.9], b1: [18.5, 20, 0.9], c1: [60, 20, 0.9] }, ball: [10, 20, 0.9] },
+    { t: 0.4, pos: { a1: [10.5, 20, 0.9], b1: [18.5, 20, 0.9], c1: [60, 20, 0.9] }, ball: [10, 20, 0.9] },
+    { t: 0.6, pos: { a1: [10.5, 20, 0.9], b1: [18.5, 20, 0.9], c1: [60, 20, 0.9] }, ball: [18.5, 20, 0.9] },
+    { t: 0.8, pos: { a1: [10.5, 20, 0.9], b1: [18.5, 20, 0.9], c1: [60, 20, 0.9] }, ball: [18.5, 20, 0.9] },
+  ];
+  ok('the ball moving 8 m to another player is not a foul', EE.detectFoulCandidates(farTake, D, { players: P2 }).length === 0);
+
+  const mateTake = [
+    { t: 0, pos: { a1: [10.5, 20, 0.9], b1: [40, 20, 0.9], c1: [60, 20, 0.9] }, ball: [10, 20, 0.9] },
+    { t: 0.2, pos: { a1: [10.5, 20, 0.9], b1: [40, 20, 0.9], c1: [60, 20, 0.9] }, ball: [10, 20, 0.9] },
+    { t: 0.4, pos: { a1: [10.5, 20, 0.9], b1: [40, 20, 0.9], c1: [60, 20, 0.9] }, ball: [10, 20, 0.9] },
+    { t: 0.6, pos: { a1: [10.5, 20, 0.9], b1: [40, 20, 0.9], c1: [11, 20, 0.9] }, ball: [11, 20, 0.9] },
+    { t: 0.8, pos: { a1: [10.5, 20, 0.9], b1: [40, 20, 0.9], c1: [11, 20, 0.9] }, ball: [11, 20, 0.9] },
+  ];
+  ok('a team-mate taking the ball is never a foul', EE.detectFoulCandidates(mateTake, D, { players: P2 }).length === 0);
+
+  // the wiring itself: the same track through deriveEvents must surface the foul
+  {
+    const EV = await import('../js/events.js');
+    const track = { players: P2, frames: foulFrames };
+    const derived = EV.deriveEvents(track, D, { attackDir: 1 });
+    ok('deriveEvents surfaces the foul candidate it used to drop', derived.some(e => e.type === 'foul'), JSON.stringify(derived.map(e => e.type)));
+    const clean = EV.deriveEvents({ players: P2, frames: farTake }, D, { attackDir: 1 });
+    ok('deriveEvents invents no foul on a clean change of possession', !clean.some(e => e.type === 'foul'), JSON.stringify(clean.map(e => e.type)));
+  }
+
+  const clearFrames = [
+    { t: 0, pos: { a1: [20, 34, 0.9], b1: [70, 34, 0.9] }, ball: [20, 34, 0.9] },
+    { t: 0.2, pos: { a1: [20, 34, 0.9], b1: [70, 34, 0.9] }, ball: [20, 34, 0.9] },
+    { t: 0.4, pos: { a1: [20, 34, 0.9], b1: [70, 34, 0.9] }, ball: [30, 34, 0.9] },
+    { t: 0.6, pos: { a1: [20, 34, 0.9], b1: [70, 34, 0.9] }, ball: [42, 34, 0.9] },
+    { t: 0.8, pos: { a1: [20, 34, 0.9], b1: [70, 34, 0.9] }, ball: [56, 34, 0.9] },
+  ];
+  const cl = EE.detectClearances(clearFrames, D, { attackDir: 1, players: P2 });
+  ok('a ball hit 36 m upfield out of the own third is a clearance', cl.length === 1 && cl[0].type === 'clearance', JSON.stringify(cl.map(e => e.type)));
+  const backFrames = clearFrames.map((f, i) => ({ ...f, ball: [20 - 6 * i, 34, 0.9] }));
+  ok('a ball played back towards its own goal is not a clearance', EE.detectClearances(backFrames, D, { attackDir: 1, players: P2 }).length === 0);
+
   const duelFrames = [
     { t: 0, pos: { a1: [50, 34, 0.9], b1: [50.8, 34, 0.9] }, ball: [50.4, 34, 0.9] },
     { t: 0.5, pos: { a1: [50, 34, 0.9], b1: [50.8, 34, 0.9] }, ball: [50.4, 34, 0.9] },
