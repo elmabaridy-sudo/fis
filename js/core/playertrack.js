@@ -244,13 +244,31 @@ export function trackColorStep(rgba, w, h, prevBox, key, opts = {}) {
   const ii = integral(mask, w, h);
   const px = pred ? pred.x : prevBox.x + prevBox.w / 2;
   const py = pred ? pred.y : prevBox.y + prevBox.h / 2;
-  let best = { x: 0, y: 0, count: -1 };
+  // Density alone picks the fattest same-colour blob in the window, and on a wide
+  // shot that is whichever red shirt happens to be nearest the camera. The
+  // penalty pulls the pick back toward where the velocity says he is, so a
+  // team-mate a few pixels away does not win just for being bigger.
+  const pen = opts.distancePenalty || 0;
+  const sw = opts.shapeWeight || 0, template = opts.template || null;
+  const zw = opts.sizeWeight || 0, wantFill = opts.refScore != null ? opts.refScore : null;
+  const area = pw * ph;
+  let best = { x: 0, y: 0, count: -1, merit: -Infinity, iou: null, fill: null };
   for (let dy = -radius; dy <= radius; dy += 2) {
     for (let dx = -radius; dx <= radius; dx += 2) {
       const x0 = Math.max(0, Math.min(w - pw, Math.round(px + dx - pw / 2)));
       const y0 = Math.max(0, Math.min(h - ph, Math.round(py + dy - ph / 2)));
       const c = winSum(ii, w, x0, y0, pw, ph);
-      if (c > best.count) best = { x: x0, y: y0, count: c };
+      let merit = pen ? c - pen * (dx * dx + dy * dy) : c;
+      let iou = null, fill = null;
+      if (template && sw) {
+        iou = gridIoU(maskGrid(mask, w, h, { x: x0, y: y0, w: pw, h: ph }), template);
+        merit += sw * iou * area;
+      }
+      if (zw && wantFill != null) {
+        fill = c / area;
+        merit -= zw * Math.abs(fill - wantFill) * area;
+      }
+      if (merit > best.merit) best = { x: x0, y: y0, count: c, merit, iou, fill };
     }
   }
   const frac = best.count / (pw * ph);
@@ -263,12 +281,77 @@ export function trackColorStep(rgba, w, h, prevBox, key, opts = {}) {
   return {
     box,
     score: Math.round(frac * 1000) / 1000,
+    iou: best.iou == null ? null : Math.round(best.iou * 1000) / 1000,
     lost: !gate.ok,
     reason: gate.reason,
     extent,
     cx: box.x + box.w / 2,
     cy: box.y + box.h / 2,
   };
+}
+
+/**
+ * How straight the drawn path is: total distance walked divided by the distance
+ * between the first and last point. A clean run is close to 1; a tracker that
+ * hops between team-mates in the same kit makes it 3 or more, and the drawn
+ * path then looks like movement that never happened. Lost frames are skipped,
+ * and a step across a gap is not counted, because that jump is the re-find, not
+ * a step.
+ */
+export function pathStats(steps) {
+  if (!Array.isArray(steps) || steps.length < 2) return { length: 0, displacement: 0, ratio: null, points: 0 };
+  const pts = steps.filter(s => s && !s.lost && s.w > 0).map(s => [s.x + s.w / 2, s.y + s.h / 2]);
+  if (pts.length < 2) return { length: 0, displacement: 0, ratio: null, points: pts.length };
+  let length = 0;
+  for (let i = 1; i < steps.length; i++) {
+    const a = steps[i - 1], b = steps[i];
+    if (!a || !b || a.lost || b.lost || !(a.w > 0) || !(b.w > 0)) continue;
+    length += Math.hypot((b.x + b.w / 2) - (a.x + a.w / 2), (b.y + b.h / 2) - (a.y + a.h / 2));
+  }
+  const displacement = Math.hypot(pts[pts.length - 1][0] - pts[0][0], pts[pts.length - 1][1] - pts[0][1]);
+  return {
+    length: Math.round(length * 10) / 10,
+    displacement: Math.round(displacement * 10) / 10,
+    ratio: displacement > 0.5 ? Math.round((length / displacement) * 100) / 100 : null,
+    points: pts.length,
+  };
+}
+
+/**
+ * Coarse occupancy grid of the shirt mask inside a box (default 8x8). Two men in
+ * the same kit have different shapes: one is a torso and legs, the other a
+ * different pose. Comparing grids tells them apart where colour cannot.
+ */
+export function maskGrid(mask, w, h, box, g = 8) {
+  const out = new Uint8Array(g * g);
+  const bw = box.w / g, bh = box.h / g;
+  for (let gy = 0; gy < g; gy++) {
+    for (let gx = 0; gx < g; gx++) {
+      let on = 0, tot = 0;
+      const x0 = Math.round(box.x + gx * bw), x1 = Math.round(box.x + (gx + 1) * bw);
+      const y0 = Math.round(box.y + gy * bh), y1 = Math.round(box.y + (gy + 1) * bh);
+      for (let y = y0; y < y1; y++) {
+        if (y < 0 || y >= h) continue;
+        for (let x = x0; x < x1; x++) {
+          if (x < 0 || x >= w) continue;
+          tot++; if (mask[y * w + x]) on++;
+        }
+      }
+      out[gy * g + gx] = tot && on / tot >= 0.5 ? 1 : 0;
+    }
+  }
+  return out;
+}
+
+/** Intersection over union of two occupancy grids, 0..1. */
+export function gridIoU(a, b) {
+  if (!a || !b || a.length !== b.length) return 0;
+  let inter = 0, uni = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] && b[i]) inter++;
+    if (a[i] || b[i]) uni++;
+  }
+  return uni ? inter / uni : 0;
 }
 
 /**
@@ -352,6 +435,36 @@ export function rankRefind(cands, { last = null, vel = null, travelFrames = 1 } 
  * found. This is the measurement that tells the two apart, and it is a ratio so
  * it does not depend on the clip's resolution.
  */
+/**
+ * Arrow heads for a movement path.
+ *
+ * The trail shows where a player went; without a direction it does not say which
+ * way round he went. One head every `every` points, pointing along the segment it
+ * sits on, so a change of direction is visible as a change in the arrow.
+ * Points are [x, y] in frame pixels; the size is in the same units.
+ */
+export function arrowHeads(points, { every = 6, size = 7 } = {}) {
+  const out = [];
+  if (!Array.isArray(points) || points.length < 2) return out;
+  for (let i = every; i < points.length; i += every) {
+    const a = points[i - 1], b = points[i];
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy);
+    if (len < 1.5) continue;
+    const ux = dx / len, uy = dy / len;
+    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    out.push({
+      x: mx, y: my, angle: Math.atan2(uy, ux),
+      pts: [
+        [mx + ux * size, my + uy * size],
+        [mx - ux * size * 0.5 - uy * size * 0.55, my - uy * size * 0.5 + ux * size * 0.55],
+        [mx - ux * size * 0.5 + uy * size * 0.55, my - uy * size * 0.5 - ux * size * 0.55],
+      ],
+    });
+  }
+  return out;
+}
+
 export function keyCoverage(rgba, w, h, key) {
   if (!rgba || !key) return 0;
   const m = colorMask(rgba, w, h, key);
