@@ -12,7 +12,7 @@ import { ratePlayer } from './analyst.js';
 import { phaseReport } from './core/phases.js';
 import { formationGeometry } from './core/tactical.js';
 import { layoutLabels, labelCollisions, markersFor, arDigits } from './core/labels.js';
-import { setPieceShape, setPieceMoments } from './core/setpiece.js';
+import { setPieceShape, setPieceMoments, setPieceOutcomes } from './core/setpiece.js';
 import { loadEstimate } from './core/load.js';
 import { visiblePrefix } from './core/overlay.js';
 import { buildReport, reportHTML, eventsCSV, metricsCSV, reportJSON, buildWorkbook, buildDeck } from './report.js';
@@ -555,6 +555,18 @@ export const setpiece = {
     if (!state.match) return empty('اختر مباراة أولًا.');
     const sp = state.events.filter(e => ['corner', 'free_kick', 'penalty', 'throw_in'].includes(e.type) && e.status !== 'rejected');
     const goalsSP = state.events.filter(e => e.type === 'goal' && e.fromSetPiece);
+    // What came of each set piece, computed from the events that follow it. The
+    // window is printed next to the number so nobody has to guess what "produced
+    // a shot" means.
+    const so = setPieceOutcomes(state.events, { window: 10 });
+    const soByT = new Map(so.rows.map(r => [String(r.t), r]));
+    const outcomeCell = (e) => {
+      if (e.outcome) return e.outcome;
+      const r = soByT.get(String(e.t));
+      if (!r) return '—';
+      if (!r.outcome) return `<span class="muted">مفيش تسديدة خلال ${so.window} ث</span>`;
+      return `${r.outcome === 'goal' ? 'هدف' : 'تسديدة'} بعد ${fmt(r.gap, 0)} ث`;
+    };
     const by = {};
     for (const e of sp) by[e.type] = (by[e.type] ?? 0) + 1;
     return `
@@ -563,6 +575,14 @@ export const setpiece = {
       <div class="grid g4" style="margin-top:10px">
         ${kpi('ركنيات', by.corner ?? 0)}${kpi('ركلات حرة', by.free_kick ?? 0)}
         ${kpi('رميات تماس', by.throw_in ?? 0)}${kpi('أهداف من ثابتة', goalsSP.length)}
+      </div>
+      <div class="card" style="margin-top:10px">
+        <div class="between"><h3>اللي أنتجته الكرات الثابتة</h3>
+          <span class="badge ${so.withShot ? 'ok' : ''}">${so.ok ? `${so.withShot} من ${so.total} أنتجت تسديدة` : 'مفيش كرات ثابتة'}</span></div>
+        <p class="muted small" style="margin-top:6px">القياس: أول تسديدة أو هدف <b>لنفس الفريق</b> خلال <b>${so.window} ثواني</b> بعد التنفيذ. اللي ملوش تسديدة مكتوب عليها كده — الكرة الثابتة مش خطيرة لمجرد إنها حصلت.</p>
+        ${so.ok ? `<div class="grid g4" style="margin-top:8px">
+          ${kpi('نسبة الإنتاج', so.share + '%')}${kpi('أهداف من التسلسل', so.goals)}${kpi('من غير تسديدة', so.total - so.withShot)}${kpi('إجمالي الثابتة', so.total)}
+        </div>` : ''}
       </div>
       <div class="card" style="margin-top:12px">
         <h3>خريطة أماكن التنفيذ</h3>
@@ -575,7 +595,7 @@ export const setpiece = {
         <tbody>${sp.length ? sp.map(e => `<tr><td class="mono">${timeFmt(e.t)}</td><td>${EVENT_TYPES[e.type]?.name}</td>
           <td>${e.team === 'B' ? 'الخصم' : 'فريقنا'}</td><td>${state.players.find(p => p.id === e.playerId)?.name ?? '—'}</td>
           <td class="muted">${e.x != null ? fmt(e.x, 0) + '، ' + fmt(e.y, 0) : '—'}</td>
-          <td>${e.outcome ? e.outcome : (e.fromSetPiece ? 'كرة ثابتة' : '—')}</td></tr>`).join('')
+          <td>${outcomeCell(e)}</td></tr>`).join('')
           : '<tr><td colspan="6" class="muted">لا توجد كرات ثابتة مسجلة. سجّلها من صفحة الأحداث.</td></tr>'}</tbody></table></div>
         <p class="muted small" style="margin-top:8px">لتحليل التمركز والتحركات داخل الكرة الثابتة، سجّل الكرة الثابتة ثم استخدم صفحة الخرائط الحرارية على الفترة الزمنية الخاصة بها.</p>
       </div>`;
