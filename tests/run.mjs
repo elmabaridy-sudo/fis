@@ -1105,6 +1105,19 @@ import * as PIPE from '../js/pipeline.js';
   ok('a match with nothing still gets a label, never undefined', UI.matchTitle({}) === 'مباراة' && !/undefined/.test(UI.matchTitle({})));
   ok('no match says so instead of undefined', UI.matchTitle(null) === 'لا مباراة محددة');
   ok('a screen can pass its own fallback', UI.matchTitle({}, 'تحليل فيديو') === 'تحليل فيديو');
+
+  // guard: no screen may print a raw team name straight into the title
+  {
+    const { readFileSync, readdirSync } = await import('node:fs');
+    const dir = new URL('../js/', import.meta.url);
+    const bad = [];
+    for (const f of readdirSync(dir)) {
+      if (!f.startsWith('views') || !f.endsWith('.js')) continue;
+      const src = readFileSync(new URL(f, dir), 'utf8');
+      if (/\$\{m\.(home|away)\}/.test(src)) bad.push(f);
+    }
+    ok('no screen prints a raw team name (undefined on screen)', bad.length === 0, bad.join(', '));
+  }
 }
 
 /* ---------- automatic ball path: tiles, thresholds, no invented positions ---------- */
