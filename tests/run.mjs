@@ -33,6 +33,8 @@ import * as PT from '../js/core/playertrack.js';
 import * as QC from '../js/core/qcheck.js';
 import * as GT from '../js/core/groundtruth.js';
 import * as LOAD from '../js/core/load.js';
+import * as OV from '../js/core/overlay.js';
+import * as HL from '../js/core/highlights.js';
 
 /* ---------- 1. math ---------- */
 {
@@ -1537,6 +1539,73 @@ import * as LOAD from '../js/core/load.js';
     g.lines.every(l => l.every((q, i) => i === 0 || l[i - 1].y <= q.y)));
   const none = TAC.formationGeometry({ ok: false }, {});
   ok('no formation gives a reason instead of a fake shape', none.ok === false && !!none.reason, none.reason);
+}
+
+/* ---------- centre line on the video, chart animation ---------- */
+{
+  const dims = { length: 105, width: 68 };
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+  const frames = [];
+  for (let i = 0; i <= 20; i++) {
+    const pos = {};
+    ids.forEach((id, j) => { pos[id] = [50 + i * 0.5, 10 + j * 10, 0.9]; });
+    frames.push({ t: i * 0.2, pos });
+  }
+  const trk = MET.buildTrack({ frames, players: ids.map(id => ({ id, team: 'A', label: id })), fps: 5 });
+  const ser = TAC.shapeSeries(trk, ids, dims);
+  const cl = OV.centreLine(ser);
+  ok('centre line is computed for every frame that has enough players', cl.ok && cl.n === ser.length, `${cl.n}/${ser.length}`);
+  near('centre line depth is the players mean x', cl.samples[0].x, 50, 0.6, ' m');
+  near('centre line spans the players across the pitch', cl.samples[0].yMax - cl.samples[0].yMin, 70, 3, ' m');
+  ok('centre line moves with the players over the clip', cl.spread > 5, `${cl.spread} m`);
+
+  const ser2 = TAC.shapeSeries(trk, ['a', 'b'], dims);
+  const cl2 = OV.centreLine(ser2);
+  ok('two tracked players give a reason instead of a fake line', cl2.ok === false && /3/.test(cl2.reason), cl2.reason);
+
+  const Hd = M.homographyDLT(
+    [{ x: 0, y: 0 }, { x: 1050, y: 0 }, { x: 1050, y: 680 }, { x: 0, y: 680 }],
+    [{ x: 0, y: 0 }, { x: 105, y: 0 }, { x: 105, y: 68 }, { x: 0, y: 68 }]);
+  const H = Hd.H ?? Hd;
+  const rb = OV.ribbonSegments([{ t: 0, x: 50, yMin: 10, yMax: 80 }], H);
+  ok('the centre line projects back onto video pixels', rb.ok && rb.segments.length === 1, rb.reason || '');
+  near('projected x is the pitch x in pixels', rb.segments[0].x1, 500, 6, ' px');
+  near('projected top end is the pitch y in pixels', rb.segments[0].y1, 100, 6, ' px');
+  const rbNo = OV.ribbonSegments([{ t: 0, x: 50, yMin: 10, yMax: 80 }], null);
+  ok('without calibration the line is refused, not guessed', rbNo.ok === false && /معايرة/.test(rbNo.reason), rbNo.reason);
+
+  const p0 = OV.visiblePrefix(ser, 0).length, ph = OV.visiblePrefix(ser, 0.5).length, p1 = OV.visiblePrefix(ser, 1).length;
+  ok('the chart animation draws one point at the start and the whole series at the end',
+    p0 === 1 && p1 === ser.length && ph === Math.round(ser.length / 2), `${p0} / ${ph} / ${p1}`);
+}
+
+/* ---------- automatic highlight windows ---------- */
+{
+  const ev = (t, type = 'shot', status = 'confirmed') => ({ t, type, status });
+  const far = HL.clipWindows([ev(10), ev(30)], { duration: 60, before: 4, after: 4 });
+  ok('two separate events give two clips', far.ok && far.count === 2, JSON.stringify(far.windows?.map(w => [w.start, w.end])));
+  near('a clip starts four seconds before its event', far.windows[0].start, 6, 0.01, ' s');
+  near('a clip ends four seconds after its event', far.windows[1].end, 34, 0.01, ' s');
+
+  const near2 = HL.clipWindows([ev(10), ev(12)], { duration: 60, before: 4, after: 4 });
+  ok('two events two seconds apart become one clip', near2.ok && near2.count === 1 && near2.windows[0].events.length === 2, `count ${near2.count}`);
+
+  const edge = HL.clipWindows([ev(1), ev(59.5)], { duration: 60, before: 4, after: 4 });
+  ok('clips are clamped to the video instead of running past it',
+    edge.windows[0].start === 0 && edge.windows[edge.windows.length - 1].end === 60,
+    JSON.stringify(edge.windows.map(w => [w.start, w.end])));
+
+  const rejected = HL.clipWindows([ev(10, 'shot', 'rejected')], { duration: 60 });
+  ok('a rejected event makes no clip', rejected.ok === false, rejected.reason);
+
+  const none = HL.clipWindows([], { duration: 60 });
+  ok('no events gives a reason instead of an empty export', none.ok === false && /مفيش أحداث/.test(none.reason), none.reason);
+
+  const noDur = HL.clipWindows([ev(10)], { duration: 0 });
+  ok('without a video duration the clips are refused', noDur.ok === false && /مدة/.test(noDur.reason), noDur.reason);
+
+  const outside = HL.clipWindows([ev(90)], { duration: 60 });
+  ok('an event past the end of the video is not exported', outside.ok === false, outside.reason);
 }
 
 /* ---------- summary ---------- */
