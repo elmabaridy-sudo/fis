@@ -21,3 +21,15 @@ Local test material already in the repo's history; they are not used as evidence
 of tracking quality on real footage (real-match.mp4 is a motion graphic,
 match-720.mp4 is crowd footage, pitch-aerial.mp4 is an empty pitch, leao.webm is
 3.4 s of match footage).
+
+## pexels-sunset-36835896.mp4
+
+- Source: Pexels, "Exciting Soccer Match on Green Field at Sunset"
+- Page: https://www.pexels.com/video/exciting-soccer-match-on-green-field-at-sunset-36835896/
+- Author: Pexels contributor (author name on the page at download time)
+- Licence: Pexels License (free to use, no attribution required, resale of the
+  unaltered clip not allowed) — https://www.pexels.com/license/
+- Downloaded 2026-12-09, 38,665,155 bytes, 36.236 s, 1920x1080, H.264.
+- Use here: offline tracking measurement only (tests/track-real.mjs).
+- Measured: tripod shot (no measurable camera shift in 37 frames), players run
+  out of frame; not useful for camera-compensation testing.
