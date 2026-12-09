@@ -103,10 +103,18 @@ export async function audit(actor, action, detail = '') {
   return put('audit', { ts: new Date().toISOString(), actor, action, detail });
 }
 
+// Which stores a JSON backup carries. Everything here is plain JSON. `videos`
+// holds the video Blob itself, which can be gigabytes and cannot ride in a JSON
+// file, so it is the one store left out — the video has to be imported again.
+// `tracks` holds the tracking frames as plain JSON, so the analysis does survive
+// a backup/restore; skipping it used to lose the tracking silently.
+export function backupStores() {
+  return Object.keys(STORES).filter(name => name !== 'videos');
+}
+
 export async function exportAll() {
   const dump = { version: DB_VERSION, exportedAt: new Date().toISOString(), data: {} };
-  for (const name of Object.keys(STORES)) {
-    if (name === 'videos' || name === 'tracks') continue;   // blobs handled separately
+  for (const name of backupStores()) {
     dump.data[name] = await all(name);
   }
   return dump;
