@@ -188,6 +188,26 @@ export function blobExtent(mask, w, h, box, pad = 3) {
   return { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1, n };
 }
 
+/**
+ * Is the player standing inside a wide blob that is really two men?
+ *
+ * The per-window extent cannot answer this: it is measured inside the search
+ * box and saturates at the window width. This looks at the blobs of the whole
+ * frame instead, so a same-kit crossing shows up as one blob about twice the
+ * width the player had a moment ago. Returns that blob, or null.
+ */
+export function mergeBlobs(blobs, box, prevExtent, { radiusX = 2.5, radiusY = 1.5, widthRatio = 1.6 } = {}) {
+  if (!blobs || !blobs.length || !box) return null;
+  const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+  const near = blobs.filter(b => Math.abs(b.cx - cx) <= box.w * radiusX && Math.abs(b.cy - cy) <= box.h * radiusY);
+  if (!near.length) return null;
+  const ref = Math.max(6, prevExtent?.w ?? box.w);
+  const wide = near.filter(b => b.w > ref * widthRatio);
+  if (!wide.length) return null;
+  wide.sort((a, b) => b.w - a.w);
+  return wide[0];
+}
+
 export function trackColorStep(rgba, w, h, prevBox, key, opts = {}) {
   const { tol = 60, pred = null } = opts;
   const radius = opts.radius != null ? opts.radius : Math.max(12, Math.round(prevBox.h * 0.9));
