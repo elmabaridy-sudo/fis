@@ -949,7 +949,10 @@ export const video = {
       }
       ptContinue = false;
       const contBtn = $('#ptContinue', root);
-      if (contBtn) contBtn.style.display = (lost > 0 || unsure > 0) && H ? '' : 'none';
+      // Offered after any run that has a calibration, not only after a loss: the
+      // analyst may want to extend the path from a later moment, and the same button
+      // is the way back from a lost identity.
+      if (contBtn) contBtn.style.display = (H && ptLastPid) ? '' : 'none';
       // #35: the team's centre line over the clip, drawn on the video itself.
       const cl = centreLine(state.shape?.series ?? []);
       let ribbonTxt = '';
