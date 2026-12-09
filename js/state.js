@@ -73,6 +73,10 @@ export async function loadMatch() {
   state.tracks = sorted;
   state.trackKind = state.track ? (state.track.kind ?? 'auto') : null;
   state.trackKinds = sorted.map(t => t.kind ?? 'auto');
+  // #58: the share of the shown track's frames that a human placed by hand.
+  const tf = state.track?.frames ?? [];
+  const manualFrames = tf.filter(f => f.src && Object.values(f.src).includes('manual')).length;
+  state.trackManual = { frames: manualFrames, total: tf.length, share: tf.length ? manualFrames / tf.length : 0 };
   state.pitchShare = state.track ? trackPitchShare(state.track, state.match.pitch ?? { length: 105, width: 68 }) : null;
   recompute();
 }
