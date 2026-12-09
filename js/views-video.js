@@ -1446,7 +1446,7 @@ export const events = {
       };
       const m = modal({
         title: 'فيديو تحليلي جاهز للنشر',
-        body: `<p class="small">الفيديو بيطلع مركّب: كارت عنوان في الأول (${titleCard.title})، شريط عنوان فوق، شريط أرقام تحت (${stats.length} رقم مقاس)، تعليق عند كل حدث (${caps.length} تعليق)، وكارت أرقام في الآخر.</p>
+        body: `<p class="small">الفيديو بيطلع مركّب: كارت عنوان في الأول (${titleCard.title})، شريط عنوان فوق، شريط سفلي باسم اللحظة (اسم الحدث + الوقت)، تعليق عند كل حدث (${caps.length} تعليق)، وكارت أرقام في الآخر فيه ${stats.length} رقم مقاس. كل بلوك نص على بلاطة غامقة جوه هامش آمن ٥٪.</p>
           <label class="field">من (ث)<input id="avFrom" type="number" min="0" step="1" value="0"></label>
           <label class="field">إلى (ث)<input id="avTo" type="number" min="1" step="1" value="${Math.round(Math.min(dur, 90))}"></label>
           <p class="muted small" style="margin-top:8px">التسجيل بياخد وقت المقطع نفسه تقريبًا، وفيديو فقط من غير صوت.</p>
