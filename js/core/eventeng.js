@@ -212,7 +212,7 @@ export function detectGoals(frames, dims = DEFAULT_DIMS, opts = {}) {
   const crossing = goalLineCrossing(samples, dims, attackDir);
   if (!crossing) return { ok: true, goal: false, reason: 'الكرة ما وصلتش خط المرمى في التتبع' };
   if (!crossing.inside) {
-    return { ok: true, goal: false, reason: `الكرة عدّت خط المرمى عند ${r2(crossing.y)} م عرضًا، برة القائمين` };
+    return { ok: true, goal: false, reason: `الكرة عدّت خط المرمى عند ${r2(crossing.y)} م عرضًا، بره القائمين` };
   }
   return {
     ok: true, goal: true, t: r2(crossing.t), y: r2(crossing.y),
