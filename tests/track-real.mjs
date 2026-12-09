@@ -41,5 +41,8 @@ while (!run.done && i0 + run.i < n) {
   } else if (p.i % F === 0) console.log(`  ${(i0 / F + p.i / F).toFixed(1)}s conf=${p.conf} lost=${p.lost} unsure=${p.unsure} reacq=${p.reacq}`);
 }
 const fin = finishRun(run);
+const shifts = fin.steps.map(s => s.shift).filter(Boolean);
+const meanShift = shifts.length ? shifts.reduce((a, s) => a + Math.hypot(s.dx, s.dy), 0) / shifts.length : 0;
+console.log(`CAMERA framesWithShift=${shifts.length}/${fin.steps.length} meanShift=${meanShift.toFixed(2)}px maxShift=${shifts.length ? Math.max(...shifts.map(s => Math.hypot(s.dx, s.dy))).toFixed(2) : '0'}`);
 const held = fin.steps.filter(s => !s.lost).length, total = fin.steps.length;
 console.log(`RESULT conf=${fin.conf} lost=${fin.lost} unsure=${fin.unsure} reacq=${fin.reacq} firstLost=${fin.firstLost == null ? 'none' : (i0 / F + fin.firstLost / F).toFixed(2) + 's'} held=${held}/${total} (${total ? Math.round(100 * fin.lost / total) : 0}% lost)`);
