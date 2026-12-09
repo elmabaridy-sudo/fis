@@ -205,11 +205,21 @@ export function blobExtent(mask, w, h, box, pad = 3) {
  * the right one, so the state is rewound to the frame before the merge.
  * `history` is oldest-first; `back` is how many frames to rewind.
  */
-export function restoreBeforeMerge(history, back = 2) {
-  if (!Array.isArray(history) || history.length <= back) return null;
+export function restoreBeforeMerge(history, back = 2, { fromPositions = true } = {}) {
+  if (!Array.isArray(history) || history.length <= back + 1) return null;
   const h = history[history.length - 1 - back];
+  const h0 = history[history.length - 2 - back];
   if (!h || !h.box) return null;
-  return { box: { ...h.box }, vel: { ...(h.vel || { x: 0, y: 0 }) } };
+  // Velocity comes from where the box actually was over those two frames, not
+  // from the stored velocity: the stored one has already been pulled toward the
+  // middle of the two men by the time the merge is wide enough to see.
+  let vel = { ...(h.vel || { x: 0, y: 0 }) };
+  if (fromPositions && h0 && h0.box) {
+    const dx = (h.box.x + h.box.w / 2) - (h0.box.x + h0.box.w / 2);
+    const dy = (h.box.y + h.box.h / 2) - (h0.box.y + h0.box.h / 2);
+    if (Number.isFinite(dx) && Number.isFinite(dy)) vel = { x: dx, y: dy };
+  }
+  return { box: { ...h.box }, vel };
 }
 
 export function mergeBlobs(blobs, box, prevExtent, { radiusX = 2.5, radiusY = 1.5, widthRatio = 1.6 } = {}) {
