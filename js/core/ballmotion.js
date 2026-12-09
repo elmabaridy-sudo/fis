@@ -1,3 +1,4 @@
+// unused — kept for future integration, see docs/DEAD-CODE-AUDIT.md
 // Ball from pixels, not from the model.
 //
 // Measured on a real app clip (2-leao-h264.mp4, 408x358): the COCO ball class
