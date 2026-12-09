@@ -393,6 +393,13 @@ export function identityOk(prevBox, box, score, opts = {}) {
     const cos = (dcx * vel.x + dcy * vel.y) / (Math.hypot(dcx, dcy) * Math.hypot(vel.x, vel.y));
     if (cos < -0.3) return { ok: false, reason: 'reversed', jump, score, cos };
   }
+  // A merge: two players in the same kit crossing make one wide blob. While it
+  // is wide the box follows the middle of two men, so the identity is not known
+  // and the step is reported lost instead of sliding onto the other player.
+  if (prevExtent && extent && prevExtent.w >= 6 && extent.w >= 6) {
+    const wr = extent.w / prevExtent.w;
+    if (wr > 1.55) return { ok: false, reason: 'merged', jump, score, wr };
+  }
   // Depth: the shirt blob's height on screen changes slowly. A step change
   // means the window landed on a team-mate standing nearer or further away.
   if (prevExtent && extent && prevExtent.h >= 6 && extent.h >= 6) {
