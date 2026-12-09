@@ -196,6 +196,22 @@ export function blobExtent(mask, w, h, box, pad = 3) {
  * frame instead, so a same-kit crossing shows up as one blob about twice the
  * width the player had a moment ago. Returns that blob, or null.
  */
+/**
+ * The box and velocity from before a crossing started.
+ *
+ * By the time a merge is wide enough to detect, the box has already slid a frame
+ * or two toward the middle of the two players, and the velocity with it. Judging
+ * direction from that corrupted velocity is what lets the wrong man be taken as
+ * the right one, so the state is rewound to the frame before the merge.
+ * `history` is oldest-first; `back` is how many frames to rewind.
+ */
+export function restoreBeforeMerge(history, back = 2) {
+  if (!Array.isArray(history) || history.length <= back) return null;
+  const h = history[history.length - 1 - back];
+  if (!h || !h.box) return null;
+  return { box: { ...h.box }, vel: { ...(h.vel || { x: 0, y: 0 }) } };
+}
+
 export function mergeBlobs(blobs, box, prevExtent, { radiusX = 2.5, radiusY = 1.5, widthRatio = 1.6 } = {}) {
   if (!blobs || !blobs.length || !box) return null;
   const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
