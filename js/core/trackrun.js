@@ -183,17 +183,25 @@ export function stepRun(st, frame) {
     const back = st.mergedHold ? null : reacquire(mask, f.w, f.h, {
       refScore: st.refScore, prevExtent: st.prevExt,
       last: { x: st.box.x + st.box.w / 2, y: st.box.y + st.box.h / 2 },
-      // How far he could plausibly have moved while out of sight. The allowance
-      // stops growing after a few frames: a long absence is not a licence to
-      // reach a team-mate in the same kit across the frame.
-      maxTravel: Math.max(st.box.w, st.box.h) * 1.2 * Math.max(1, Math.min(3, st.lostRun)),
+      // #49: this allowance used to grow with the lost-frame count (x1 ... x3), and that
+      // is how a same-kit team-mate further away got picked up as him. It is a fixed share
+      // of his own box now: a longer absence reports lost frames instead of reaching
+      // further, and the analyst re-points by hand when he wants the path continued.
+      maxTravel: Math.max(st.box.w, st.box.h) * 1.2,
       vel: velBefore,
       travelFrames: Math.max(1, Math.min(3, st.lostRun)),
     });
     // A blob behind the direction he was running is a team-mate, not him. Taking
     // it would hand the identity over silently; reporting lost is the honest
     // answer, and the analyst can see it on the frame.
-    if (back && back.suspect) {
+    if (back?.ambiguous) {
+      // #49: two candidates close enough that choosing one is a guess. Lost is the only
+      // honest answer, and it is a different word from a plain loss.
+      st.pendingRefind = null; st.unsure++; st.lastWasLost = true;
+      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold, reason: 'ambiguous' });
+      out.draw = { box: st.box, state: 'lost' };
+      out.notice = 'ambiguous';
+    } else if (back && back.suspect) {
       st.pendingRefind = null; st.unsure++; st.lastWasLost = true;
       st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold, reason: 'suspect' });
       out.draw = { box: st.box, state: 'lost' };
