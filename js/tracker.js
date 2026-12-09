@@ -21,6 +21,7 @@ export function toGray(img) {
   return { gray: g, width, height };
 }
 
+// unused — kept for future integration, see docs/DEAD-CODE-AUDIT.md
 export function downsample(img, factor) {
   if (factor <= 1) return img;
   const w = Math.floor(img.width / factor), h = Math.floor(img.height / factor);
