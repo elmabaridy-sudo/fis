@@ -5,7 +5,7 @@
 // Usage: node tests/track-cross.mjs [/tmp/cross2_12.rgba]
 
 import { readFileSync } from 'node:fs';
-import { colorKey, colorMask, blobExtent } from '../js/core/playertrack.js';
+import { colorKey, colorMask, blobExtent, keyCoverage } from '../js/core/playertrack.js';
 import { createRun, stepRun, finishRun, lastHeld } from '../js/core/trackrun.js';
 
 const W = 640, H = 360, FPS = 12;
@@ -142,6 +142,28 @@ if (process.argv.includes('--debug')) {
 
 // A tap on empty grass must be refused, not tracked.
 const empty = startFrom(300, 167, 3);
+
+// The colour under a shirt tap covers a fraction of the frame; the colour under
+// a grass tap covers several percent. Both directions are checked here because
+// the refusal is only worth having if it does not also refuse real players.
+{
+  const f = frameAt(3);
+  const shirtBox = { x: 126, y: 152, w: 14, h: 29 };
+  const shirtKey = colorKey(f.rgba, f.w, f.h, shirtBox);
+  const shirtCover = shirtKey ? keyCoverage(f.rgba, f.w, f.h, shirtKey) : 1;
+  // The grass key comes straight from a pitch pixel: colorKey refuses a flat
+  // patch (nothing to key on), but that colour still has to be recognised as the
+  // pitch when someone taps it.
+  const gp = (200 * f.w + 300) * 4;
+  const grassKey = { r: f.rgba[gp], g: f.rgba[gp + 1], b: f.rgba[gp + 2], samples: 99 };
+  const grassCover = keyCoverage(f.rgba, f.w, f.h, grassKey);
+  // A shirt tap must pass the gate. A pitch colour must not: either the pitch is
+  // filtered out when the key is taken (coverage 0, so there is no key at all) or
+  // it covers more than 4% and the gate refuses it. Both mean a grass tap cannot
+  // start a track.
+  const ok = shirtCover < 0.04 && (grassCover === 0 || grassCover > 0.04);
+  results.push({ name: 'grass tap refused, shirt tap accepted', ok, shirtCover: +shirtCover.toFixed(3), grassCover: +grassCover.toFixed(3) });
+}
 
 console.log('\nrun results:');
 for (const r of results) console.log(' ', r.ok ? 'PASS' : 'FAIL', JSON.stringify(r));
