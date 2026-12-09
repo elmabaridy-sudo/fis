@@ -4,7 +4,7 @@ import { state, loadMatch, recompute } from './state.js';
 import { $, $$, el, toast, modal, fmt, timeFmt, bytes, empty, confBadge, download, matchTitle } from './ui.js';
 import { require as requirePerm } from './access.js';
 import { exportClip, clipSupported } from './clip.js';
-import { homographyDLT, invert3, applyH } from './core/math.js';
+import { homographyDLT, invert3, applyH, rescaleH } from './core/math.js';
 import { calibrationPresets, drawPitch, pitchMapper } from './core/pitch.js';
 import { Tracker, toGray, motionCandidates, assignTeams, kitSample } from './tracker.js';
 import { estimateMotion } from './core/cammotion.js';
@@ -330,6 +330,15 @@ export const video = {
     const applyAnalysisSize = () => {
       if (!canvasEl || !videoEl || !videoEl.videoWidth || !document.body.contains(canvasEl)) return;
       const w = analysisWidth();
+      // #48: a saved calibration is in the pixel grid of the canvas it was drawn on.
+      // Opened at another width it used to be used as-is, which put every metre off by
+      // that factor while the number still looked normal. Rescale it to this grid.
+      if (state.calib?.H && state.calib.canvas?.w && state.calib.canvas.w !== w) {
+        const fixed = rescaleH(state.calib.H, w / state.calib.canvas.w);
+        if (fixed) {
+          state.calib = { ...state.calib, H: fixed, canvas: { w, h: Math.round(w * videoEl.videoHeight / videoEl.videoWidth) } };
+        }
+      }
       const k = canvasEl.width ? w / canvasEl.width : 1;
       if (k !== 1) {
         calibPts = calibPts.map(p => ({ x: p.x * k, y: p.y * k }));
@@ -503,11 +512,16 @@ export const video = {
     $('#saveCalib', root)?.addEventListener('click', async () => {
       const H = canvasEl._H;
       if (!H?.ok) return;
+      // #48: keyed by match + the canvas width it was drawn on. With no id every save
+      // added a row, and the load took the first one, so a second save could keep
+      // handing back the older homography — drawn on another pixel grid.
+      const w = canvasEl.width, h = canvasEl.height;
       await db.put('calibrations', {
+        id: `cal:${state.matchId}:${w}`,
         matchId: state.matchId, H: H.H, rms: H.rms, imagePoints: calibPts,
-        canvas: { w: canvasEl.width, h: canvasEl.height },
+        canvas: { w, h },
         pitchPoints: presetPoints.map(p => ({ x: p.x, y: p.y })), preset: $('#preset', root).value,
-        canvas: { w: canvasEl.width, h: canvasEl.height }, createdAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
       });
       await loadMatch();
       toast('تم حفظ المعايرة', 'ok');
