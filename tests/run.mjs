@@ -1414,6 +1414,35 @@ import * as GT from '../js/core/groundtruth.js';
     `decl ${decl} paint ${firstPaint}`);
 }
 
+/* ---------- automatic backup and the stale-backup warning ---------- */
+{
+  const BK = await import('../js/core/backup.js');
+  const H = 3600 * 1000, D = 24 * H;
+  const now = Date.parse('2026-12-09T10:00:00Z');
+  const ago = ms => new Date(now - ms).toISOString();
+
+  // the automatic copy
+  ok('changed data and no backup yet runs one', BK.shouldAutoBackup({ dirty: true, lastAt: null }, now) === true);
+  ok('changed data and a backup from yesterday runs one', BK.shouldAutoBackup({ dirty: true, lastAt: ago(25 * H) }, now) === true);
+  ok('changed data and a backup from two hours ago waits', BK.shouldAutoBackup({ dirty: true, lastAt: ago(2 * H) }, now) === false);
+  ok('nothing changed means no file, however old the last one is', BK.shouldAutoBackup({ dirty: false, lastAt: ago(30 * D) }, now) === false);
+
+  // the warning
+  ok('work on the device with no backup at all is a warning', BK.backupLevel({ lastAt: null, hasData: true }, now) === 'never');
+  ok('a backup older than the window is a warning', BK.backupLevel({ lastAt: ago(8 * D), hasData: true }, now) === 'stale');
+  ok('a backup inside the window is fine', BK.backupLevel({ lastAt: ago(2 * D), hasData: true }, now) === 'ok');
+  ok('an empty app never warns', BK.backupLevel({ lastAt: null, hasData: false }, now) === 'ok');
+  ok('exactly at the window edge warns', BK.backupLevel({ lastAt: ago(7 * D), hasData: true }, now) === 'stale');
+
+  // sharing vs downloading
+  ok('a phone with a share sheet shares', BK.backupAction(true) === 'share');
+  ok('a browser without one downloads', BK.backupAction(false) === 'download');
+
+  // the file layer must load without a browser in the room
+  const BF = await import('../js/backup-file.js');
+  ok('the backup file layer loads and names files by date', BF.backupName(new Date('2026-12-09T00:00:00Z')) === 'fis-backup-2026-12-09.json');
+}
+
 /* ---------- what a JSON backup carries ---------- */
 {
   const DB = await import('../js/db.js');
