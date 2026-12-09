@@ -766,6 +766,12 @@ export const video = {
     // The last run's per-frame boxes, so the overlay can follow the video after
     // the run instead of freezing on its last frame while the video plays on.
     let ptSteps = null, ptT0 = 0, ptFps = 12, ptKx = 1, ptKy = 1;
+    // #42: the frame the run actually ended on, kept as pixels. The overlay used to be painted
+    // only from the video's playhead, and the playhead is parked past the last tracked frame
+    // after a run, so a finished run showed an empty canvas until the analyst scrubbed. The
+    // snapshot needs no seek: it is the frame the trail belongs to.
+    let ptSnap = null;
+    const ptSnapCv = document.createElement('canvas');
     // #35: the centre line in video pixels, kept so it can be repainted every
     // time the overlay is cleared (the video's timeupdate wipes the canvas).
     let ptRibbon = null;
@@ -854,6 +860,7 @@ export const video = {
         if (ptRun.stop || cancelRun) break;
         const f = await frameRGBA(t0 + run.i / fps);
         const ev = stepRun(run, f);
+        if (!ev.done) ptSnap = new ImageData(new Uint8ClampedArray(f.rgba), f.w, f.h);
         if (ev.draw) drawBox(ev.draw.box, ev.draw.state);
         if (ev.notice === 'suspect') ptStatus('اشتباه تبديل هوية: اللاعب اللي اتلقى ورا اتجاه الجري — الإطارات الجاية متأشرة كغير مؤكدة.', 'bad');
         const p = ev.progress;
@@ -932,13 +939,11 @@ export const video = {
       // (0 non-transparent pixels) right after a run of 70 tracked frames. Draw it here, and
       // only after ptRun is cleared: redrawAtTime() refuses to paint while a run is live.
       ptRun = null;
-      // #42: the loop's last seek parks the video past the last tracked frame (7.9 s on an
-      // 8 s clip whose run ended at 6 s), and the follow draw refuses to paint outside the
-      // run so a box never sits on a frame it does not belong to. Result: a finished run with
-      // 70 tracked frames and an empty canvas (0 non-transparent pixels). Put the playhead
-      // back on the last frame we actually tracked, then draw.
-      try { await seek(videoEl, t0 + Math.max(0, steps.length - 1) / fps); } catch { /* keep the frame */ }
-      redrawAtTime();
+      // #42: draw the frozen last tracked frame with the whole path on it, instead of asking the
+      // video's playhead to land somewhere it will not (the webm seek snapped to 6.99 s when the
+      // last tracked frame was 5.92 s). The snapshot is the frame the run ended on, so the trail
+      // sits on the right picture and a finished run is never an empty canvas.
+      drawTrailSnapshot();
     }
     videoEl?.addEventListener('pointerdown', (e) => {
       if (ptRun || !canvasEl || !canvasEl.width) return;
@@ -970,6 +975,33 @@ export const video = {
         oc3.stroke();
       }
       oc3.restore();
+    }
+    // Draw the frozen last tracked frame and the whole path on top of it. No playhead, no seek.
+    function drawTrailSnapshot() {
+      const ov = syncOverlay(root, videoEl);
+      if (!ov || !ptSnap) return 0;
+      const c = ov.getContext('2d');
+      ptSnapCv.width = ptSnap.width; ptSnapCv.height = ptSnap.height;
+      ptSnapCv.getContext('2d').putImageData(ptSnap, 0, 0);
+      c.clearRect(0, 0, ov.width, ov.height);
+      c.drawImage(ptSnapCv, 0, 0, ov.width, ov.height);
+      drawRibbon(c);
+      if (!ptSteps) return 0;
+      const pts = ptSteps.filter(x => !x.lost && x.w > 0).map(x => [x.x + x.w / 2, x.y + x.h / 2]);
+      if (pts.length > 1) {
+        c.strokeStyle = 'rgba(61,220,151,0.55)'; c.lineWidth = 2; c.beginPath();
+        pts.forEach((p, k) => { const X = p[0] * ptKx, Y = p[1] * ptKy; if (k === 0) c.moveTo(X, Y); else c.lineTo(X, Y); });
+        c.stroke();
+        drawTrailArrows(c, pts, ptKx, ptKy);
+      }
+      drawFrameStrip(c, ptSteps, ov.width, ov.height);
+      const last = [...ptSteps].reverse().find(x => x.w > 0);
+      if (last) {
+        c.strokeStyle = last.lost ? '#ff5252' : (last.unsure ? '#f0b429' : '#3ddc97');
+        c.lineWidth = 2;
+        c.strokeRect(last.x * ptKx, last.y * ptKy, last.w * ptKx, last.h * ptKy);
+      }
+      return pts.length;
     }
     const redrawAtTime = () => {
       const ov = syncOverlay(root, videoEl);
