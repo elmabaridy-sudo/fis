@@ -12,7 +12,7 @@ const fmt = (v, d = 1) => (v == null || Number.isNaN(v) ? '—' : (Math.round(v 
 const passWord = n => (n >= 3 && n <= 10 ? 'تمريرات' : 'تمريرة');
 const pct = v => (v == null ? '—' : fmt(v, 1) + '%');
 
-export function buildReport({ match, team, players, events, physical, shape, occupancy, summary, pressing, calib }) {
+export function buildReport({ match, team, players, events, physical, shape, occupancy, summary, pressing, calib, manualShare = null }) {
   const confirmed = events.filter(e => e.status === 'confirmed');
   const candidates = events.filter(e => e.status === 'candidate');
   const rows = players.map(p => {
@@ -47,7 +47,7 @@ export function buildReport({ match, team, players, events, physical, shape, occ
 
   return {
     generatedAt: new Date().toISOString(),
-    match, team, players, rows, events: confirmed, candidates, physical, shape, occupancy, summary, pressing, calib, eventSpatial,
+    match, team, players, rows, events: confirmed, candidates, physical, shape, occupancy, summary, pressing, calib, eventSpatial, manualShare,
     provenance: {
       eventsSource: 'أحداث مؤكدة يدويًا من المحلل على الفيديو',
       physicalSource: calib ? `إحداثيات ملعب بعد معايرة (خطأ ${fmt(calib.rms, 2)} م)` : 'لا توجد معايرة مسجلة',
@@ -115,7 +115,8 @@ export function reportHTML(r) {
 
 <h2>الأداء البدني</h2>
 ${teamStats ? `<p>متوسط المسافة ${fmt(teamStats[1].distance / 1000, 2)} كم · متوسط الانطلاقات ${fmt(teamStats[1].sprints, 1)} · هامش الخطأ ±${teamStats[1].margin}%</p>
-<p class="muted">مش محسوب: ${fmt(teamStats[1].lostSeconds ?? 0, 1)} ثانية تتبع مفقود لكل لاعب في المتوسط — المسافة والسرعة مبنيّة على الإطارات اللي اتشافت بس.</p>` : '<p class="muted">لا توجد بيانات تتبع بدني.</p>'}
+<p class="muted">مش محسوب: ${fmt(teamStats[1].lostSeconds ?? 0, 1)} ثانية تتبع مفقود لكل لاعب في المتوسط — المسافة والسرعة مبنيّة على الإطارات اللي اتشافت بس.</p>
+${r.manualShare ? `<p class="muted">جزء من المسار اتعمل يدويًا: ${Math.round(100 * r.manualShare.share)}٪ من الإطارات (${r.manualShare.frames} من ${r.manualShare.total}) — الجزء ده بالنقر مش بالتتبع الآلي.</p>` : ''}` : '<p class="muted">لا توجد بيانات تتبع بدني.</p>'}
 ${teamStats ? `<table><thead><tr><th>نوع الجهد</th><th>المتوسط لكل لاعب</th></tr></thead><tbody>${bandRows}</tbody></table>` : ''}
 
 <h2>التحليل التكتيكي</h2>
