@@ -19,6 +19,8 @@ import * as MET from '../js/core/metrics.js';
 import * as HM from '../js/core/heatmap.js';
 import * as TAC from '../js/core/tactical.js';
 import { defensiveLine } from '../js/core/defline.js';
+import * as LB from '../js/core/labels.js';
+import * as CMP from '../js/core/composite.js';
 import * as CAM from '../js/core/cammotion.js';
 import * as TR from '../js/tracker.js';
 import * as EV from '../js/events.js';
@@ -1562,6 +1564,75 @@ import * as TM from '../js/core/trackmerge.js';
     g.lines.every(l => l.every((q, i) => i === 0 || l[i - 1].y <= q.y)));
   const none = TAC.formationGeometry({ ok: false }, {});
   ok('no formation gives a reason instead of a fake shape', none.ok === false && !!none.reason, none.reason);
+
+  // #17: plates are placed against the pitch rectangle, not at a fixed offset.
+  const box = { x0: 10, y0: 10, x1: 670, y1: 430 };
+  const mk = n => Array.from({ length: n }, (_, i) => ({
+    id: 'q' + i,
+    x: 60 + (i % 6) * 100, y: 60 + Math.floor(i / 6) * 90,
+    r: 12, w: 52, h: 16,
+  }));
+  const eleven = mk(11);
+  const p11 = LB.layoutLabels(eleven, box);
+  ok('11 labels are all placed', p11.length === 11 && p11.every(Boolean));
+  ok('11 labels never touch a disc or each other', LB.labelCollisions(eleven, p11) === 0, 'clash=' + LB.labelCollisions(eleven, p11));
+  ok('11 labels stay inside the pitch rectangle',
+    p11.every(p => p.x >= box.x0 - 0.5 && p.y >= box.y0 - 0.5 && p.x + p.w <= box.x1 + 0.5 && p.y + p.h <= box.y1 + 0.5));
+  const twentyTwo = mk(22);
+  const p22 = LB.layoutLabels(twentyTwo, box);
+  ok('22 labels never touch a disc or each other', LB.labelCollisions(twentyTwo, p22) === 0, 'clash=' + LB.labelCollisions(twentyTwo, p22));
+  ok('22 labels stay inside the pitch rectangle',
+    p22.every(p => p.x >= box.x0 - 0.5 && p.y >= box.y0 - 0.5 && p.x + p.w <= box.x1 + 0.5 && p.y + p.h <= box.y1 + 0.5));
+  // the same check must fail when there is genuinely no room, or it proves nothing
+  const tight = { x0: 0, y0: 0, x1: 70, y1: 30 };
+  const crowded = Array.from({ length: 6 }, (_, i) => ({ id: 'c' + i, x: 15 + i * 8, y: 15, r: 12, w: 50, h: 16 }));
+  ok('the collision check fails when the space is genuinely too small', LB.labelCollisions(crowded, LB.layoutLabels(crowded, tight)) > 0);
+
+  // markers are rebuilt from the current track only: a 22 -> 11 switch must not
+  // leave the opponent's discs behind.
+  const pl = n => Array.from({ length: n }, (_, i) => ({ id: 'm' + i, team: i < 11 ? 'A' : 'B', label: 'p' + i }));
+  const fr = n => [{ pos: Object.fromEntries(Array.from({ length: n }, (_, i) => ['m' + i, [10 + i * 3, 20 + i, 0.9]])) }];
+  const map = { X: x => x * 5, Y: y => y * 5 };
+  ok('22 tracked players give 22 markers', LB.markersFor(pl(22), fr(22), {}, map).length === 22);
+  const m11 = LB.markersFor(pl(11), fr(11), {}, map);
+  ok('11 tracked players give 11 markers', m11.length === 11, 'n=' + m11.length);
+  ok('switching 22 to 11 leaves no opponent marker', m11.every(x => x.team === 'A'));
+  ok('pitch labels use digits that cannot reorder', LB.arDigits(15) === '١٥' && LB.arDigits(5) === '٥', LB.arDigits(15));
+
+  // #38: the publish-ready video pieces. A card with nothing to say must draw
+  // nothing, so an empty state never puts a blank band over the picture.
+  const fakeCtx = () => {
+    const calls = [];
+    const rec = k => (...a) => calls.push([k, ...a]);
+    return { calls, fillRect: rec('fillRect'), fillText: rec('fillText'),
+      beginPath: rec('beginPath'), arc: rec('arc'), fill: rec('fill'), stroke: rec('stroke'),
+      moveTo: rec('moveTo'), lineTo: rec('lineTo') };
+  };
+  const c1 = fakeCtx();
+  ok('title card draws title and subtitle', CMP.drawTitleCard(c1, 960, 540, { title: 'الأهلي والزمالك', subtitle: 'مقطع تحليلي' }) === true
+    && c1.calls.filter(x => x[0] === 'fillText').length >= 2);
+  const c2 = fakeCtx();
+  ok('empty title card draws nothing', CMP.drawTitleCard(c2, 960, 540, {}) === false && c2.calls.length === 0);
+  const c3 = fakeCtx();
+  ok('lower third needs a label or a value', CMP.drawLowerThird(c3, 960, 540, { label: '', value: '' }) === false && c3.calls.length === 0);
+  const lb = CMP.lowerThirdBox(960, 540);
+  const capBand = Math.max(28, Math.round(540 * 0.11));
+  ok('lower third stays inside the frame and above the caption strip',
+    lb.x >= 0 && lb.y >= 0 && lb.x + lb.w <= 960 && lb.y + lb.h <= 540 - capBand, JSON.stringify(lb));
+  const c4 = fakeCtx();
+  ok('lower third draws label and value', CMP.drawLowerThird(c4, 960, 540, { label: 'تسديدة', value: '1:05' }) === true
+    && c4.calls.filter(x => x[0] === 'fillText').length === 2);
+  ok('clock text reads as minutes and seconds', CMP.clockText(65) === '1:05' && CMP.clockText(9) === '0:09', CMP.clockText(65));
+  const rows = CMP.endCardLines([{ label: 'عرض', value: '52 م' }, { label: '', value: 'x' }, { label: 'عمق', value: '38 م' }], 4);
+  ok('end card rows drop empty entries', rows.length === 2 && rows[0].includes('52'), JSON.stringify(rows));
+  const c5 = fakeCtx();
+  ok('end card draws its numbers', CMP.drawEndCard(c5, 960, 540, { title: 'الأرقام', stats: [{ label: 'عرض', value: '52 م' }] }) === true
+    && c5.calls.filter(x => x[0] === 'fillText').length === 2);
+  const c6 = fakeCtx();
+  ok('track dots are drawn for real points', CMP.drawTracks(c6, 960, 540, { points: [{ x: 10, y: 20, label: '7' }] }) === true
+    && c6.calls.filter(x => x[0] === 'arc').length === 1);
+  const c7 = fakeCtx();
+  ok('no points means no dots', CMP.drawTracks(c7, 960, 540, { points: [] }) === false && c7.calls.length === 0);
 }
 
 /* ---------- centre line on the video, chart animation ---------- */
