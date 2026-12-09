@@ -269,6 +269,33 @@ export function shirtBlobs(mask, w, h, { minArea = 12 } = {}) {
  * to where he was last seen wins. Nothing passing the gate means null — a
  * missing player stays missing.
  */
+/**
+ * Pick the re-found blob that is most likely to be the same player.
+ *
+ * Nearest-to-last is not enough: when two team-mates in the same kit cross, the
+ * other one is nearest right after the crossing, so a nearest-only rule hands
+ * the identity to the wrong man. A player who was running one way is ahead of
+ * his last position, not behind it, so a candidate behind the motion is only
+ * accepted when nothing else is there, and then it is flagged as a suspect.
+ */
+export function rankRefind(cands, { last = null, vel = null, travelFrames = 1 } = {}) {
+  if (!cands || !cands.length) return null;
+  const v = vel && Math.hypot(vel.x, vel.y) >= 2 ? vel : null;
+  const pred = last && v ? { x: last.x + v.x * travelFrames, y: last.y + v.y * travelFrames } : last;
+  const scored = cands.map(b => {
+    const toPred = pred ? Math.hypot(b.cx - pred.x, b.cy - pred.y) : 0;
+    const dx = last ? b.cx - last.x : 0, dy = last ? b.cy - last.y : 0;
+    const cos = v && Math.hypot(dx, dy) >= 2
+      ? (dx * v.x + dy * v.y) / (Math.hypot(dx, dy) * Math.hypot(v.x, v.y))
+      : 1;
+    const behind = !!v && cos < -0.2;
+    return { blob: b, toPred, cos, behind, cost: toPred + (behind ? 1e6 : 0) };
+  });
+  scored.sort((a, b) => a.cost - b.cost);
+  const best = scored[0];
+  return { blob: best.blob, suspect: best.behind, cos: best.cos, toPred: best.toPred, ranked: scored };
+}
+
 export function reacquire(mask, w, h, opts = {}) {
   const { refScore = null, prevExtent = null, last = null, maxRatio = 1.45, minRatio = 0.69, maxTravel = null } = opts;
   const minDensity = refScore != null ? Math.max(0.45 * refScore, 0.015) : 0.02;
@@ -287,8 +314,8 @@ export function reacquire(mask, w, h, opts = {}) {
   });
   if (!cands.length) return null;
   if (!last) return cands.sort((a, b) => b.n - a.n)[0];
-  cands.sort((a, b) => Math.hypot(a.cx - last.x, a.cy - last.y) - Math.hypot(b.cx - last.x, b.cy - last.y));
-  return cands[0];
+  const pick = rankRefind(cands, { last, vel: opts.vel ?? null, travelFrames: opts.travelFrames ?? 1 });
+  return pick ? { ...pick.blob, suspect: pick.suspect, cos: pick.cos } : null;
 }
 
 import { applyH } from './math.js';
