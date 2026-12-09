@@ -1146,7 +1146,7 @@ import * as PIPE from '../js/pipeline.js';
     for (const f of readdirSync(dir)) {
       if (!f.startsWith('views') || !f.endsWith('.js')) continue;
       const src = readFileSync(new URL(f, dir), 'utf8');
-      if (/\$\{m\.(home|away)\}/.test(src)) bad.push(f);
+      if (/\$\{m\.(home|away)\}/.test(src) || /\.m\.(home|away)\s*\?\?/.test(src)) bad.push(f);
     }
     ok('no screen prints a raw team name (undefined on screen)', bad.length === 0, bad.join(', '));
   }
