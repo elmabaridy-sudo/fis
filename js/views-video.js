@@ -11,7 +11,7 @@ import { estimateMotion } from './core/cammotion.js';
 import { Detector } from './core/yolo.js';
 import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
-import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire, shirtBlobs, mergeBlobs } from './core/playertrack.js';
+import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire, shirtBlobs, mergeBlobs, restoreBeforeMerge } from './core/playertrack.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
 import { shotXg, xgNote, xgTotal, SHOT_TYPES } from './core/xg.js';
 
@@ -777,7 +777,8 @@ export const video = {
       ptRun = { stop: false };
       const total = Math.round(dur * fps);
       let vel = { x: 0, y: 0 }, prevExt = ext0, lostRun = 0, lost = 0, firstLost = null, conf = 0;
-      let mergedHold = false;
+      let mergedHold = false, mergeRewound = false;
+      const hist = [];
       let unsure = 0, sinceGap = null, lastWasLost = false, reacq = 0, pendingRefind = null;
       const steps = [];
       let prevFrame = { data: f0.rgba, width: f0.w, height: f0.h };
@@ -791,13 +792,22 @@ export const video = {
         const mv = estimateMotion(prevFrame, { data: f.rgba, width: f.w, height: f.h }, { maxShift: 48 });
         const shift = mv?.ok ? { dx: mv.dx, dy: mv.dy } : null;
         prevFrame = { data: f.rgba, width: f.w, height: f.h };
-        const pred = { x: box.x + box.w / 2 + vel.x, y: box.y + box.h / 2 + vel.y };
         // Two team-mates in the same kit crossing make one wide blob. The extent
         // measured inside the search window cannot see that, so the whole frame
         // is scanned: while he is inside such a blob the identity is unknown and
         // the box holds where he was instead of sliding onto the other man.
         const mergedBlob = mergeBlobs(shirtBlobs(colorMask(f.rgba, f.w, f.h, key), f.w, f.h), box, prevExt);
         mergedHold = !!mergedBlob;
+        // The box has already slid a frame or two toward the middle of the two
+        // men by the time the blob is wide enough to see, and the velocity slid
+        // with it. Rewind both to the frame before the crossing, otherwise the
+        // direction test judges the wrong man to be the one ahead.
+        if (mergedHold && !mergeRewound) {
+          const bk = restoreBeforeMerge(hist, 2);
+          if (bk) { box = bk.box; vel = bk.vel; }
+          mergeRewound = true;
+        } else if (!mergedHold) mergeRewound = false;
+        const pred = { x: box.x + box.w / 2 + vel.x, y: box.y + box.h / 2 + vel.y };
         const r = trackColorStep(f.rgba, f.w, f.h, box, key, { pred, refScore, vel, prevExtent: prevExt });
         if (mergedHold) { r.lost = true; r.reason = 'merged'; }
         if (!r.lost) {
@@ -812,6 +822,8 @@ export const video = {
           let thisUnsure = false;
           if (sinceGap != null && sinceGap > 0) { unsure++; thisUnsure = true; sinceGap--; if (sinceGap === 0) sinceGap = null; }
           steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: false, unsure: thisUnsure, shift });
+          hist.push({ box: { ...box }, vel: { ...vel } });
+          if (hist.length > 12) hist.shift();
           trail.push([box.x + box.w / 2, box.y + box.h / 2]);
           drawBox(box, thisUnsure ? 'unsure' : 'ok');
         } else {
