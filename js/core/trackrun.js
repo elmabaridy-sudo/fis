@@ -7,17 +7,30 @@
 // offline harness (tests/track-cross.mjs) feeds it frames decoded from the same
 // clip, so both run identical code and the numbers mean the same thing.
 
-import { colorMask, trackColorStep, mergeBlobs, shirtBlobs, restoreBeforeMerge, reacquire } from './playertrack.js';
+import { colorKey, colorMask, maskGrid, trackColorStep, mergeBlobs, shirtBlobs, restoreBeforeMerge, reacquire } from './playertrack.js';
 import { estimateMotion } from './cammotion.js';
 
 // One run: the tap's colour key, the box it starts from, and the cadence.
 // frame0 is the frame the tap was measured on; it seeds the camera-motion check.
-export function createRun({ key, box, refScore, extent, frame0, fps, dur, calibH = null, velFromPositions = true }) {
+export function createRun({ key, box, refScore, extent, frame0, fps, dur, calibH = null, velFromPositions = true, jumpGate = 1.2, distancePenalty = 0.5, keyRefresh = 4, clamp = 4, camComp = true, velAlpha = 0.6, smoothPath = true, adaptiveRef = true, legacyRadius = false, shapeWeight = 0, sizeWeight = 0 }) {
   const total = Math.round(dur * fps);
   return {
-    key, box: { ...box }, refScore, prevExt: extent, fps, dur, total, calibH, velFromPositions,
+    key, box: { ...box }, refScore, refScore0: refScore, prevExt: extent, fps, dur, total, calibH, velFromPositions, jumpGate,
+    distancePenalty, keyRefresh, clamp, camComp, velAlpha, smoothPath, adaptiveRef, legacyRadius,
+    // Shape (8x8 mask grid, IoU with a self-updating template) and blob fill
+    // weight were both built and measured on the Commons clip: shape alone
+    // reached ratio 0.98 only by losing the player (19 lost frames), and every
+    // setting that kept him was 2.5 or worse. They ship off; turning them on is
+    // a deferred experiment, not a fix.
+    shapeWeight, sizeWeight,
+    // The shirt's own shape, sampled once from the tapped frame, is the second
+    // signal after colour: two men in the same kit differ in pose and build.
+    template: (() => {
+      const m = colorMask(frame0.rgba, frame0.w, frame0.h, key);
+      return maskGrid(m, frame0.w, frame0.h, box);
+    })(),
     vel: { x: 0, y: 0 }, lostRun: 0, lost: 0, firstLost: null, conf: 0,
-    mergedHold: false, mergeRewound: false, hist: [], steps: [], trail: [],
+    mergedHold: false, mergeRewound: false, hist: [], steps: [], trail: [], cons: [], conf4: 0,
     unsure: 0, sinceGap: null, lastWasLost: false, reacq: 0, pendingRefind: null, postMerge: 0,
     prevFrame: { data: frame0.rgba, width: frame0.w, height: frame0.h },
     i: 0, done: false,
@@ -59,8 +72,22 @@ export function stepRun(st, frame) {
   } else if (!st.mergedHold) st.mergeRewound = false;
   if (st.mergedHold) st.postMerge = 6; else if (st.postMerge > 0) st.postMerge--;
 
-  const pred = { x: st.box.x + st.box.w / 2 + st.vel.x, y: st.box.y + st.box.h / 2 + st.vel.y };
-  const r = trackColorStep(f.rgba, f.w, f.h, st.box, key, { pred, refScore: st.refScore, vel: st.vel, prevExtent: st.prevExt });
+  // The camera moves the whole picture, so it moves him too. Predicting without
+  // it puts the search window behind a panning player: on this clip the camera
+  // shifts 7.6 px a frame, more than he runs, and the window then offers the
+  // tracker whichever team-mate happens to sit inside it.
+  const sx = st.camComp && shift ? shift.dx : 0, sy = st.camComp && shift ? shift.dy : 0;
+  const pred = { x: st.box.x + st.box.w / 2 + st.vel.x + sx, y: st.box.y + st.box.h / 2 + st.vel.y + sy };
+  // The window is the area worth looking in: a man at walking pace cannot be
+  // further than a few pixels away, so a fixed wide window only offers the
+  // tracker more team-mates to pick from. It grows with measured speed.
+  const speed = Math.hypot(st.vel.x, st.vel.y);
+  const radius = Math.max(8, Math.round(st.box.h * 0.45 + speed * 1.2));
+  const r = trackColorStep(f.rgba, f.w, f.h, st.box, key, {
+    pred, radius: st.legacyRadius ? undefined : radius, distancePenalty: st.distancePenalty,
+    template: st.template, shapeWeight: st.shapeWeight, sizeWeight: st.sizeWeight,
+    refScore: st.refScore, vel: st.vel, prevExtent: st.prevExt,
+  });
   if (st.mergedHold) { r.lost = true; r.reason = 'merged'; }
   // A player does not teleport. Right around a crossing the search window holds
   // both men in the same kit, and a step that lands a whole box-width away from
@@ -69,14 +96,57 @@ export function stepRun(st, frame) {
   // identity swap, which is the one thing this must never do.
   if (!r.lost) {
     const jump = Math.hypot(r.cx - pred.x, r.cy - pred.y);
-    const gate = Math.max(1.2 * Math.max(st.box.w, st.box.h), 12);
+    const gate = Math.max(st.jumpGate * Math.max(st.box.w, st.box.h), 12);
     if (jump > gate) { r.lost = true; r.reason = 'jump'; }
   }
 
   if (!r.lost) {
-    const dx = r.cx - (st.box.x + st.box.w / 2), dy = r.cy - (st.box.y + st.box.h / 2);
-    st.vel = { x: 0.6 * st.vel.x + 0.4 * dx, y: 0.6 * st.vel.y + 0.4 * dy };
+    // Identity is a decision over several frames, not one. A box that disagrees
+    // with the last three accepted centres by more than a box width is not a
+    // step, it is a different man: hold the old position and say unsure.
+    const med = st.cons.length >= 2 ? medianCentre(st.cons) : null;
+    if (med && Math.hypot(r.cx - med.x, r.cy - med.y) > Math.max(st.box.w, st.box.h) * 1.0) {
+      r.lost = true; r.reason = 'consensus';
+    }
+    // A second, tighter vote: the accepted centre has to agree with where the
+    // last frames say he is going. A few pixels of wobble around a stationary
+    // player is the mask finding a slightly different part of the same shirt,
+    // and left alone it doubles the drawn path without any of it being movement.
+    if (!r.lost && st.clamp) {
+      const allow = Math.max(st.clamp, 1.5 * speed + 2);
+      const d = Math.hypot(r.cx - pred.x, r.cy - pred.y);
+      if (d > allow) {
+        const k = allow / d;
+        r.box = { ...r.box, x: Math.round(pred.x + (r.cx - pred.x) * k - r.box.w / 2), y: Math.round(pred.y + (r.cy - pred.y) * k - r.box.h / 2) };
+        r.cx = r.box.x + r.box.w / 2; r.cy = r.box.y + r.box.h / 2;
+        r.clamped = true;
+      }
+    }
+  }
+  if (!r.lost) {
+    // Velocity in the camera's frame, not the screen's, or a pan reads as him running.
+    const dx = r.cx - (st.box.x + st.box.w / 2) - sx, dy = r.cy - (st.box.y + st.box.h / 2) - sy;
+    const va = st.velAlpha ?? 0.6;
+    st.vel = { x: va * st.vel.x + (1 - va) * dx, y: va * st.vel.y + (1 - va) * dy };
     st.box = { ...r.box }; if (r.extent) st.prevExt = r.extent;
+    st.cons.push({ x: r.cx, y: r.cy }); if (st.cons.length > 3) st.cons.shift();
+    // The shirt colour drifts: he turns, the light changes, the camera adjusts.
+    // A key frozen at the tap goes stale and every stale frame reads as "faded",
+    // which is what kept firing the fade -> re-find loop.
+    if (st.keyRefresh && ++st.conf4 >= st.keyRefresh) {
+      st.conf4 = 0;
+      const nk = colorKey(f.rgba, f.w, f.h, st.box);
+      if (nk && nk.samples >= 20) {
+        st.key = { ...st.key, r: Math.round(0.7 * st.key.r + 0.3 * nk.r), g: Math.round(0.7 * st.key.g + 0.3 * nk.g), b: Math.round(0.7 * st.key.b + 0.3 * nk.b) };
+      }
+      // ...and the shape reference moves with him too, slowly: a stale template
+      // punishes the player for turning.
+      const mg = maskGrid(colorMask(f.rgba, f.w, f.h, st.key), f.w, f.h, st.box);
+      st.template = st.template.map((v, i) => (mg[i] ? v : 0));
+    }
+    // ...and the bar for "this is still him" moves with what he actually scores,
+    // floored so it cannot drift down to accepting anything.
+    if (st.adaptiveRef !== false) st.refScore = Math.max(0.5 * st.refScore0, 0.75 * st.refScore + 0.25 * r.score);
     st.lostRun = 0; st.conf++;
     // A re-find only counts once the player stays found: one lucky frame around
     // a team-mate in the same kit is not the identity coming back.
@@ -84,12 +154,20 @@ export function stepRun(st, frame) {
     if (st.sinceGap == null && st.lostRun === 0 && st.lastWasLost) { st.sinceGap = 3; st.lastWasLost = false; }
     let thisUnsure = false;
     if (st.sinceGap != null && st.sinceGap > 0) { st.unsure++; thisUnsure = true; st.sinceGap--; if (st.sinceGap === 0) st.sinceGap = null; }
-    st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: false, unsure: thisUnsure, shift, merged: st.mergedHold });
+    // The position that gets drawn and measured is the middle of the last three
+    // accepted centres, not the newest one: a single frame that lands two pixels
+    // off the shirt is not movement, and the path should not zig-zag for it.
+    let px2 = st.box.x, py2 = st.box.y;
+    if (st.smoothPath && st.cons.length >= 3) {
+      const m = medianCentre(st.cons);
+      px2 = Math.round(m.x - st.box.w / 2); py2 = Math.round(m.y - st.box.h / 2);
+    }
+    st.steps.push({ x: px2, y: py2, w: st.box.w, h: st.box.h, lost: false, unsure: thisUnsure, shift, merged: st.mergedHold, reason: null });
     st.hist.push({ box: { ...st.box }, vel: { ...st.vel } });
     if (st.hist.length > 12) st.hist.shift();
-    st.trail.push([st.box.x + st.box.w / 2, st.box.y + st.box.h / 2]);
+    st.trail.push([px2 + st.box.w / 2, py2 + st.box.h / 2]);
     out.draw = { box: st.box, state: thisUnsure ? 'unsure' : 'ok' };
-    out.trail = [st.box.x + st.box.w / 2, st.box.y + st.box.h / 2];
+    out.trail = [px2 + st.box.w / 2, py2 + st.box.h / 2];
   } else {
     st.lost++; if (st.firstLost == null) st.firstLost = st.i; st.lostRun++;
     // Keep the direction he was running: the re-find needs it to tell him from a
@@ -116,24 +194,22 @@ export function stepRun(st, frame) {
     // answer, and the analyst can see it on the frame.
     if (back && back.suspect) {
       st.pendingRefind = null; st.unsure++; st.lastWasLost = true;
-      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold });
+      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold, reason: 'suspect' });
       out.draw = { box: st.box, state: 'lost' };
       out.notice = 'suspect';
-      if (st.lostRun > 6) st.done = true;
     } else if (back) {
       st.pendingRefind = 3;
       const nb = { x: Math.round(back.cx - st.box.w / 2), y: Math.round(back.cy - st.box.h / 2), w: st.box.w, h: st.box.h };
       st.box = nb; st.prevExt = { h: back.h, n: back.n };
       st.lostRun = 0; st.sinceGap = back.suspect ? 6 : 3; st.lastWasLost = false; st.unsure++;
-      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: false, unsure: true, shift });
+      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: false, unsure: true, shift, reason: 'refind' });
       st.trail.push([st.box.x + st.box.w / 2, st.box.y + st.box.h / 2]);
       out.draw = { box: st.box, state: 'unsure' };
       out.trail = [st.box.x + st.box.w / 2, st.box.y + st.box.h / 2];
     } else {
       st.pendingRefind = null; st.unsure++; st.lastWasLost = true;
-      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold });
+      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold, reason: r.reason || 'lost' });
       out.draw = { box: st.box, state: 'lost' };
-      if (st.lostRun > 6) st.done = true;
     }
   }
   if (st.i >= st.total) st.done = true;
@@ -160,4 +236,13 @@ export function finishRun(st) {
 export function lastHeld(st) {
   for (let i = st.steps.length - 1; i >= 0; i--) if (!st.steps[i].lost && st.steps[i].w > 0) return st.steps[i];
   return null;
+}
+
+// Middle of the last few accepted positions, so one bad frame cannot move the
+// identity on its own.
+function medianCentre(list) {
+  const xs = list.map(p => p.x).sort((a, b) => a - b);
+  const ys = list.map(p => p.y).sort((a, b) => a - b);
+  const m = arr => arr[Math.floor(arr.length / 2)];
+  return { x: m(xs), y: m(ys) };
 }
