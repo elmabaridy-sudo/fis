@@ -119,7 +119,10 @@ async function main() {
   });
 
   if ('serviceWorker' in navigator) {
-    try { await navigator.serviceWorker.register('sw.js'); } catch (e) { console.warn('SW', e); }
+    // updateViaCache:'none' makes the browser fetch sw.js from the network every
+    // time. Without it GitHub Pages' 10-minute cache keeps the old worker, and a
+    // fresh deploy runs the previous version for up to ten minutes.
+    try { await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }); } catch (e) { console.warn('SW', e); }
   }
 
   // ask for persistent storage once
