@@ -434,6 +434,10 @@ export const settings = {
             <button class="btn small ghost" id="impJson">استيراد JSON</button>
             <button class="btn small ghost" id="persist">تثبيت البيانات</button>
           </div>
+          <p class="muted small" style="margin-top:8px">
+            النسخة الاحتياطية بتشمل: الفرق واللاعبين والمباريات والمعايرة و<b>التتبع</b> والأحداث والمقاييس والتقارير.
+            <b>مش بتشمل ملف الفيديو نفسه</b> (حجمه كبير ومش بيدخل في ملف JSON) — الفيديو بتستورده تاني، والتتبع والأرقام بترجع مع الاستيراد.
+          </p>
           <p class="muted small" style="margin-top:8px">${persisted ? 'البيانات مثبتة: المتصفح لن يحذفها تلقائيًا.' : 'لم يُطلب تثبيت التخزين بعد — قد يحذف المتصفح البيانات عند امتلاء الجهاز.'}</p>
         </div>
       </div>
@@ -488,7 +492,7 @@ export const settings = {
     $('#expJson', root)?.addEventListener('click', async () => {
       const dump = await db.exportAll();
       download(`fis-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(dump, null, 2), 'application/json');
-      toast('تم تصدير نسخة', 'ok');
+      toast('تم تصدير نسخة — من غير ملف الفيديو', 'ok');
     });
     $('#impJson', root)?.addEventListener('click', () => {
       const inp = el('input', { type: 'file', accept: '.json' });
