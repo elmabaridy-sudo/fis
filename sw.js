@@ -1,5 +1,5 @@
 // FIS service worker: caches the whole app shell so it runs with no network.
-const VERSION = 'fis-v1.6.61';
+const VERSION = 'fis-v1.6.62';
 // The AI runtime and the model are large, so they are not precached with the shell:
 // they are cached the first time the detection screen actually loads them, and kept
 // across app updates so the feature keeps working offline afterwards.
