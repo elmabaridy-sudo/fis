@@ -17,10 +17,15 @@ const isGrass = (r, g, b) => g > 60 && g > r * 1.12 && g > b * 1.12;
 
 const dist = (a, b) => Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
 
-/** طقم غامق: أسود أو رمادي غامق جدًا — ده اللي بيلبسه الحكم في أغلب الماتشات. */
+/**
+ * طقم غامق ومحايد: أسود أو رمادي غامق جدًا — ده اللي بيلبسه الحكم في أغلب الماتشات.
+ * الشرط التاني (فرق القنوات ≤ ٣٤) مهم: قميص أحمر غامق تحت إضاءة ضعيفة بيبقى «غامق»
+ * كمان، بس مش محايد. من غيره كان أي لاعب في لقطة ليلية ممكن يتقال عليه حكم.
+ */
 export function isDarkKit(c) {
   if (!c) return false;
-  return Math.max(c.r, c.g, c.b) <= 85;
+  const mx = Math.max(c.r, c.g, c.b), mn = Math.min(c.r, c.g, c.b);
+  return mx <= 85 && mx - mn <= 34;
 }
 
 /**
@@ -60,9 +65,10 @@ export function torsoColor(rgba, w, h, box, opts = {}) {
 
 /**
  * تجميع ألوان الطقم في مركزين (٢-mean). لو المركزين قريبين من بعض
- * (المسافة < minSeparation) بيرجع مركز واحد، لأن الفرق بينهم ساعتها إضاءة مش طقم.
+ * (المسافة < minSeparation = ١٠٠) بيرجع مركز واحد، لأن الفرق بينهم ساعتها إضاءة مش طقم:
+ * طقمان حقيقيان (أحمر/أزرق) بيفرقوا ~٢٠٠، ونفس الطقم تحت إضاءة مختلفة بيفرق ٤٠–٨٠.
  */
-export function clusterKits(colors, { maxIter = 12, minSeparation = 60 } = {}) {
+export function clusterKits(colors, { maxIter = 12, minSeparation = 100 } = {}) {
   const pts = (colors ?? []).filter(c => c && Number.isFinite(c.r));
   if (!pts.length) return { centroids: [], separation: 0, collapsed: false };
   const meanOf = arr => ({
