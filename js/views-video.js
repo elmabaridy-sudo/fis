@@ -979,12 +979,12 @@ export const video = {
     // Draw the frozen last tracked frame and the whole path on top of it. No playhead, no seek.
     function drawTrailSnapshot() {
       const ov = syncOverlay(root, videoEl);
-      if (!ov || !ptSnap) return 0;
+      if (!ov) return 0;
       const c = ov.getContext('2d');
-      ptSnapCv.width = ptSnap.width; ptSnapCv.height = ptSnap.height;
-      ptSnapCv.getContext('2d').putImageData(ptSnap, 0, 0);
+      // The analysis canvas already holds the last frame the loop drew (frameRGBA draws into it
+      // every frame), so the snapshot is taken from there and never from the video's playhead.
       c.clearRect(0, 0, ov.width, ov.height);
-      c.drawImage(ptSnapCv, 0, 0, ov.width, ov.height);
+      if (canvasEl && canvasEl.width && canvasEl.height) c.drawImage(canvasEl, 0, 0, ov.width, ov.height);
       drawRibbon(c);
       if (!ptSteps) return 0;
       const pts = ptSteps.filter(x => !x.lost && x.w > 0).map(x => [x.x + x.w / 2, x.y + x.h / 2]);
