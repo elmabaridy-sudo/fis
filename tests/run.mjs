@@ -1223,6 +1223,175 @@ import * as GT from '../js/core/groundtruth.js';
   ok('a run with nothing but losses draws no trail at all', allLost.length === 0);
 }
 
+/* ---------- the overlay must sit on the picture, not on the element ---------- */
+{
+  const OF = await import('../js/views-video.js');
+  // Numbers measured on the live site: the element is 1152x403 CSS px, the file
+  // is 640x360, so the picture is 716.4 wide and starts 217.8 px in.
+  const f = OF.fitRect({ width: 1152, height: 403 }, 640, 360);
+  ok('the picture keeps the file aspect ratio inside the element',
+    Math.abs(f.width / f.height - 640 / 360) < 1e-6, `${f.width}x${f.height}`);
+  ok('a letterboxed picture is not stretched to the element width',
+    Math.abs(f.width - 716.44) < 0.1 && f.width !== 1152, `width ${f.width}`);
+  ok('the picture is centred horizontally', Math.abs(f.left - 217.78) < 0.1, `left ${f.left}`);
+  ok('a full-height picture needs no vertical offset', f.top === 0);
+  // Both ways: the wrong assumption (stretch to the element) puts a player at
+  // canvas x=100 at CSS x=57+180=237; the fitted mapping puts him at 386.7,
+  // which is exactly where that player was on the live screenshot.
+  const wrong = 57 + 100 * (1152 / 640);
+  const right = 57 + f.left + 100 * f.scale;
+  ok('a canvas point maps to where the player really is', Math.abs(right - 386.7) < 1, `${right.toFixed(1)}`);
+  ok('the fitted mapping differs from the stretched one that drew boxes off the player',
+    Math.abs(right - wrong) > 80, `${right.toFixed(1)} vs ${wrong.toFixed(1)}`);
+  const tall = OF.fitRect({ width: 640, height: 500 }, 640, 360);
+  ok('a taller element gets bars top and bottom, not a stretched picture',
+    tall.width === 640 && tall.height === 360 && Math.abs(tall.top - 70) < 1e-6 && tall.left === 0);
+  const exact = OF.fitRect({ width: 640, height: 360 }, 640, 360);
+  ok('an element with the file aspect is filled exactly', exact.left === 0 && exact.top === 0 && exact.scale === 1);
+  const none = OF.fitRect({ width: 800, height: 450 }, 0, 0);
+  ok('before the video is loaded the overlay stays on the whole element', none.width === 800 && none.height === 450);
+  const s1 = OF.fitRect({ width: 1000, height: 1000 }, 1920, 1080);
+  ok('the scale is the same on both axes, so a box keeps its shape',
+    Math.abs(s1.width / 1920 - s1.height / 1080) < 1e-9);
+}
+
+/* ---------- a tap on the player must map to the player ---------- */
+{
+  const V = await import('../js/views-video.js');
+  const rect = { left: 57, top: 0, width: 1152, height: 403 };
+  const s = 403 / 360;
+  const p = V.videoPoint(57 + (1152 - 640 * s) / 2 + 118 * s, 167 * s, rect, 640, 360, 960, 540);
+  ok('a tap on the player maps to that player on the frame',
+    Math.abs(p.x - 118 * 1.5) < 1.5 && Math.abs(p.y - 167 * 1.5) < 1.5, p ? p.x.toFixed(1) : 'null');
+  const stretched = (118 * s + (1152 - 640 * s) / 2) / 1152 * 960;
+  ok('the mapping is not the stretched one that put the tap off the frame',
+    Math.abs(p.x - stretched) > 100, p.x.toFixed(1) + ' vs ' + stretched.toFixed(1));
+  ok('a tap in the black bar outside the picture is refused, not turned into a box',
+    V.videoPoint(57 + 20, 100, rect, 640, 360, 960, 540) === null);
+  const tall = { left: 0, top: 0, width: 640, height: 500 };
+  const q = V.videoPoint(320, 70 + 180, tall, 640, 360, 640, 360);
+  ok('a tap on a height-letterboxed video maps through the bars',
+    Math.abs(q.x - 320) < 0.6 && Math.abs(q.y - 180) < 0.6);
+}
+
+/* ---------- a re-find must not hand the identity to a team-mate behind him ---------- */
+{
+  const PT = await import('../js/core/playertrack.js');
+  const last = { x: 100, y: 100 };
+  const vel = { x: 20, y: 0 };
+  const ahead = { cx: 130, cy: 100, w: 10, h: 20, n: 200 };
+  const behind = { cx: 88, cy: 100, w: 10, h: 20, n: 200 };
+  const pick = PT.rankRefind([behind, ahead], { last, vel, travelFrames: 1 });
+  ok('the player who was running right is re-found ahead of his last position',
+    pick.blob.cx === 130, String(pick.blob.cx));
+  ok('the nearest-to-last rule alone would have taken the team-mate behind him',
+    Math.hypot(behind.cx - last.x, behind.cy - last.y) < Math.hypot(ahead.cx - last.x, ahead.cy - last.y));
+  ok('a candidate behind the run is not flagged when a better one exists', pick.suspect === false);
+  const still = PT.rankRefind([behind, ahead], { last, vel: { x: 0, y: 0 }, travelFrames: 1 });
+  ok('a standing player gets the nearest blob, no direction guessing', still.blob.cx === 88 && !still.suspect);
+  const only = PT.rankRefind([behind], { last, vel, travelFrames: 1 });
+  ok('if the only blob is behind him it is still returned, marked as a suspect',
+    only.blob.cx === 88 && only.suspect === true);
+  ok('no candidates gives nothing, not a made-up position', PT.rankRefind([], { last, vel }) === null);
+  const pred3 = PT.rankRefind([ahead], { last, vel, travelFrames: 3 });
+  ok('the prediction grows with the frames he was out of sight',
+    Math.abs(pred3.toPred - 30) < 1e-9, String(pred3.toPred));
+}
+
+/* ---------- a same-kit crossing must not slide the box onto the other man ---------- */
+{
+  const PT = await import('../js/core/playertrack.js');
+  const prevBox = { x: 100, y: 100, w: 10, h: 20 };
+  const box = { x: 102, y: 100, w: 10, h: 20 };
+  const prevExtent = { x: 100, y: 100, w: 10, h: 20, n: 200 };
+  const merged = { x: 100, y: 100, w: 22, h: 20, n: 400 };
+  const normal = { x: 100, y: 100, w: 11, h: 20, n: 210 };
+  const g1 = PT.identityOk(prevBox, box, 0.5, { refScore: 0.5, prevExtent, extent: merged });
+  ok('two team-mates merged into one wide blob is reported lost, not followed',
+    g1.ok === false && g1.reason === 'merged', g1.reason);
+  const g2 = PT.identityOk(prevBox, box, 0.5, { refScore: 0.5, prevExtent, extent: normal });
+  ok('a normal frame is still held', g2.ok === true, g2.reason);
+  const wide = { x: 100, y: 100, w: 14, h: 20, n: 260 };
+  const g3 = PT.identityOk(prevBox, box, 0.5, { refScore: 0.5, prevExtent, extent: wide });
+  ok('a player turning his body, 1.4x wider, is not called a merge', g3.ok === true, g3.reason);
+}
+
+/* ---------- the whole frame is what shows a crossing, not the search window ---------- */
+{
+  const PT = await import('../js/core/playertrack.js');
+  const box = { x: 100, y: 100, w: 10, h: 20 };
+  const prevExtent = { w: 10, h: 20, n: 200 };
+  const wide = { cx: 105, cy: 110, w: 22, h: 20, n: 400 };
+  const normal = { cx: 105, cy: 110, w: 11, h: 20, n: 210 };
+  const farWide = { cx: 400, cy: 110, w: 40, h: 20, n: 700 };
+  ok('one blob twice his width where he stands is a crossing',
+    PT.mergeBlobs([wide], box, prevExtent) === wide);
+  ok('a blob of his own width is not a crossing', PT.mergeBlobs([normal], box, prevExtent) === null);
+  ok('two separate players are not a merge, they are two candidates',
+    PT.mergeBlobs([{ ...normal, cx: 100 }, { ...normal, cx: 112 }], box, prevExtent) === null);
+  ok('a wide blob on the far side of the frame is somebody else',
+    PT.mergeBlobs([farWide], box, prevExtent) === null);
+  ok('no blobs, no merge', PT.mergeBlobs([], box, prevExtent) === null);
+}
+
+/* ---------- rewinding past the slide that starts a crossing ---------- */
+{
+  const PT = await import('../js/core/playertrack.js');
+  const mk = (x, vx) => ({ box: { x, y: 100, w: 10, h: 20 }, vel: { x: vx, y: 0 } });
+  const hist = [mk(100, 5), mk(105, 5), mk(110, 5), mk(112, -1), mk(111, -2)];
+  const back = PT.restoreBeforeMerge(hist, 2);
+  ok('the state two frames back has the direction he was really running',
+    back.box.x === 110 && back.vel.x === 5, JSON.stringify(back));
+  ok('rewinding does not change the stored history', hist[2].box.x === 110 && hist[4].box.x === 111);
+  ok('a history too short to rewind gives nothing rather than a guess',
+    PT.restoreBeforeMerge([mk(100, 5)], 2) === null && PT.restoreBeforeMerge(null, 2) === null);
+}
+
+/* ---------- direction arrows on the movement path ---------- */
+{
+  const PT = await import('../js/core/playertrack.js');
+  ok('no path gives no arrows rather than a broken one',
+    PT.arrowHeads([]).length === 0 && PT.arrowHeads([[1, 1]]).length === 0
+    && PT.arrowHeads(null).length === 0);
+  const right = Array.from({ length: 13 }, (_, i) => [i * 10, 100]);
+  const hr = PT.arrowHeads(right, { every: 6, size: 6 });
+  ok('a run to the right points right, and the tip leads',
+    hr.length === 2 && hr.every(h => Math.abs(h.angle) < 0.01)
+    && hr.every(h => h.pts[0][0] > h.x), JSON.stringify(hr.map(h => h.angle)));
+  const left = right.map(([x, y]) => [-x, y]);
+  const hl = PT.arrowHeads(left, { every: 6, size: 6 });
+  ok('the same path backwards points the other way, tip still leading',
+    hl.length === 2 && hl.every(h => Math.abs(Math.abs(h.angle) - Math.PI) < 0.01)
+    && hl.every(h => h.pts[0][0] < h.x), JSON.stringify(hl.map(h => h.angle)));
+  const down = Array.from({ length: 13 }, (_, i) => [50, i * 10]);
+  const hd = PT.arrowHeads(down, { every: 6, size: 6 });
+  ok('a run down the pitch points down, not up',
+    hd.length === 2 && hd.every(h => Math.abs(h.angle - Math.PI / 2) < 0.01), JSON.stringify(hd.map(h => h.angle)));
+  ok('a path that does not move gets no arrow (nothing to point at)',
+    PT.arrowHeads(Array.from({ length: 13 }, () => [7, 7]), { every: 6 }).length === 0);
+  const long = Array.from({ length: 61 }, (_, i) => [i * 5, 40 + (i % 2)]);
+  ok('a long path gets an arrow every six frames, all of them inside the path',
+    PT.arrowHeads(long, { every: 6, size: 6 }).length === 10);
+}
+
+/* ---------- straightness of the drawn path ---------- */
+{
+  const PT = await import('../js/core/playertrack.js');
+  const step = (x, y) => ({ x: x - 5, y: y - 5, w: 10, h: 10, lost: false });
+  const straight = Array.from({ length: 20 }, (_, i) => step(100 + i * 5, 100));
+  const s1 = PT.pathStats(straight);
+  ok('a straight run reads as 1x its own displacement', Math.abs(s1.ratio - 1) < 0.02, JSON.stringify(s1));
+  const zig = Array.from({ length: 20 }, (_, i) => step(100 + (i % 2 ? 0 : 25), 100));
+  const s2 = PT.pathStats(zig);
+  ok('a path that hops back and forth reads as far more than its displacement',
+    s2.ratio > 5, JSON.stringify(s2));
+  const withGap = [step(100, 100), step(105, 100), { x: 0, y: 0, w: 10, h: 10, lost: true }, step(400, 100), step(405, 100)];
+  const s3 = PT.pathStats(withGap);
+  ok('the jump across a lost frame is not counted as distance walked',
+    s3.length === 10, JSON.stringify(s3));
+  ok('no path, no ratio', PT.pathStats([]).ratio === null && PT.pathStats(null).ratio === null);
+}
+
 /* ---------- summary ---------- */
 const failed = results.filter(r => r[0] === 'FAIL');
 for (const [st, name, detail] of results) {
