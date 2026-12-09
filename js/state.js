@@ -3,7 +3,8 @@
 
 import * as db from './db.js';
 import { computePhysical, possessionTimeline, possessionShare } from './core/metrics.js';
-import { shapeSeries, shapeSummary, defensiveLine, averagePositions, estimateFormation, pressingMetrics, passingNetwork, superiority } from './core/tactical.js';
+import { defensiveLine } from './core/defline.js';
+import { shapeSeries, shapeSummary, averagePositions, estimateFormation, pressingMetrics, passingNetwork, superiority } from './core/tactical.js';
 import { buildHeatmap, occupancyStats, spatialEntropy } from './core/heatmap.js';
 import { summarise } from './events.js';
 import { phaseReport } from './core/phases.js';
