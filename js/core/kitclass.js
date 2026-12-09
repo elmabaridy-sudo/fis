@@ -120,9 +120,14 @@ export function classifyPerson(color, centroids, { teamTol = 85 } = {}) {
     const team = best.i === 0 ? 'teamA' : 'teamB';
     // الثقة: كل ما الفريق التاني أبعد، كل ما التصنيف أوضح.
     const conf = second ? clamp(0.5 + margin / 240, 0, 0.99) : 0.5;
+    // حكم لابس لون قريب من لون فريق بيسقط جوه المدى ده. مش بنسميه حكم — قميص
+    // لاعب في الضل بيبان غامق ومحايد برضه — بس بنعلّم عليه `nearRef` عشان الشاشة
+    // تقول للمحلل إن فيه صندوق غامق محايد محسوب لاعب ومحتاج عينه. محدش بيتشال من العدد.
+    const nearRef = isDarkKit(color) && best.d > teamTol * 0.5;
     return {
       role: team, conf: Math.round(conf * 100) / 100, nearest: best.i,
-      dist: Math.round(best.d), margin, reason: `طقم قريب من لون ${team === 'teamA' ? 'الفريق A' : 'الفريق B'} (فرق ${Math.round(best.d)})`,
+      dist: Math.round(best.d), margin, nearRef,
+      reason: `طقم قريب من لون ${team === 'teamA' ? 'الفريق A' : 'الفريق B'} (فرق ${Math.round(best.d)})${nearRef ? ' — غامق ومحايد، ممكن يكون حكم' : ''}`,
     };
   }
   // بعيد عن الفريقين: إما حكم (طقم غامق) أو حارس بطقم مختلف.
@@ -152,11 +157,16 @@ export function classifyDetection(frames, opts = {}) {
   const { centroids, separation, collapsed } = clusterKits(colors, opts);
 
   let refFrames = 0, refTotal = 0, playerTotal = 0, detFrames = 0, unknown = 0, other = 0;
+  let nearRefTotal = 0, nearRefFrames = 0;
   const perFrame = [];
   for (const f of list) {
     if (!f.det) { perFrame.push(null); continue; }
     const cols = f.kitColors ?? [];
-    const roles = cols.map(c => classifyPerson(c, centroids, opts).role);
+    const cls = cols.map(c => classifyPerson(c, centroids, opts));
+    const roles = cls.map(r => r.role);
+    const nearRef = cls.filter(r => r.nearRef).length;
+    nearRefTotal += nearRef;
+    if (nearRef) nearRefFrames++;
     const refs = roles.filter(r => r === 'referee').length;
     const players = roles.filter(r => r === 'teamA' || r === 'teamB').length;
     const oth = roles.filter(r => r === 'other-kit').length;
@@ -165,7 +175,7 @@ export function classifyDetection(frames, opts = {}) {
     refTotal += refs; playerTotal += players; other += oth; unknown += unk;
     if (refs) refFrames++;
     f.roles = roles;
-    perFrame.push({ t: f.t, refs, players, other: oth, unknown: unk });
+    perFrame.push({ t: f.t, refs, players, other: oth, unknown: unk, nearRef });
   }
   return {
     centroids, separation: Math.round(separation), collapsed,
@@ -180,6 +190,8 @@ export function classifyDetection(frames, opts = {}) {
       avgPlayers: detFrames ? Math.round((playerTotal / detFrames) * 10) / 10 : 0,
       otherKitBoxes: other,
       unknownBoxes: unknown,
+      nearRefBoxes: nearRefTotal,
+      nearRefFrames,
       teams: centroids.length,
     },
   };
