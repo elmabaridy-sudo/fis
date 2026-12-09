@@ -19,6 +19,9 @@ export function coachAlerts(d = {}) {
   if (!d.calib) push('bad', 'لا توجد معايرة ملعب — أي رقم مكاني قبل المعايرة غير صالح.', 'video');
   else if (d.calib.rms != null && d.calib.rms > 3) push('warn', `خطأ المعايرة ${fmt(d.calib.rms, 2)} م — أعد رسم نقاط الملعب لتحسين الدقة.`, 'video');
   if (!d.track) push('warn', 'لا يوجد تتبع محفوظ. شغّل التتبع بعد المعايرة.', 'video');
+  else if (d.pitchShare?.shareOutside != null && d.pitchShare.shareOutside > 15) {
+    push('bad', `المعايرة تبدو غلط: ${d.pitchShare.shareOutside}% من مواضع التتبع (${d.pitchShare.outside} من ${d.pitchShare.total}) خارج حدود الملعب — الأرقام المكانية مش موثوقة، أعد رسم الأركان الأربعة.`, 'video');
+  }
   else if (d.phases && d.phases.coverage != null && d.phases.coverage < 80) {
     push('warn', `الكرة كانت معروفة في ${d.phases.coverage}% فقط من الإطارات — الحيازة والتحولات قراءة جزئية.`, 'tactical');
   }
@@ -46,7 +49,7 @@ export const coach = {
     const alerts = coachAlerts({
       match: state.match, video: state.video, calib: state.calib, track: state.track,
       players: state.players, events: state.events, summary: state.summary,
-      physical: state.physical, phases: ph, reports,
+      physical: state.physical, phases: ph, reports, pitchShare: state.pitchShare,
     });
 
     // per-match counts, only for the matches shown (the local DB is small by design)
