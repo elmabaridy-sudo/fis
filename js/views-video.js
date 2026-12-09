@@ -184,8 +184,7 @@ export const video = {
     if (v.missingBlob) {
       return `<h2>فيديو المباراة</h2>
         <div class="card" style="margin-top:10px">
-          <p class="small" style="color:#ff8a80">الفيديو المحفوظ «${v.name ?? 'بدون اسم'}» ناقص — الاسم متسجل في قاعدة البيانات والملف نفسه مش موجود.
-          التتبع والكشف مايشتغلوش عليه، والمعايرة المحفوظة بتخص فيديو تاني.</p>
+          <p class="small" style="color:#ff8a80">الفيديو المحفوظ «${v.name ?? 'بدون اسم'}» ناقص — الملف مش موجود على الجهاز. ارفعه تاني.</p>
           <label class="btn" for="vidFile" style="display:inline-block">ارفع الفيديو تاني</label>
           <input type="file" id="vidFile" accept="video/*" style="display:none">
         </div>`;
