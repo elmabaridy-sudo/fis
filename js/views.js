@@ -418,6 +418,7 @@ export const settings = {
     const integ = await db.all('integrations');
     const persisted = await navigator.storage?.persisted?.() ?? false;
     const bs = await db.backupState();
+    const prof = await db.getProfile();
     const hasData = await db.hasAnyData();
     const level = backupLevel({ lastAt: bs?.lastAt, hasData });
     const lastLine = bs?.lastAt
@@ -441,6 +442,15 @@ export const settings = {
             ${users.length ? users.map(u => `<div class="item"><span>${u.name}</span><span class="badge blue">${roleName(u.role)}</span></div>`).join('') : '<div class="muted small">لا يوجد مستخدمون بعد</div>'}
           </div>
           <button class="btn small ghost" id="addUser" style="margin-top:8px">+ مستخدم</button>
+        </div>
+        <div class="card">
+          <h3>بيانات اللاعب (لحساب الحمل)</h3>
+          <p class="muted small">الحمل البدني محتاج وزن. الحقل الفاضي معناه «مش معروف»، ومش بيتحسب صفر.</p>
+          <div class="row" style="margin-top:8px;align-items:flex-end;gap:10px">
+            <label class="small">الوزن (كجم)<br><input class="inp" id="profWeight" type="number" min="30" max="200" step="0.5" value="${prof?.weightKg ?? ''}" style="width:100px"></label>
+            <label class="small">العمر<br><input class="inp" id="profAge" type="number" min="10" max="80" step="1" value="${prof?.age ?? ''}" style="width:80px"></label>
+            <button class="btn small" id="saveProf">حفظ</button>
+          </div>
         </div>
         <div class="card">
           <h3>البيانات والنسخ الاحتياطي</h3>
@@ -513,6 +523,15 @@ export const settings = {
       const st = await db.backupState();
       if (st?.lastAt) line.textContent = `آخر نسخة احتياطية: ${dateFmt(st.lastAt)}${st.method === 'share' ? ' (مشاركة)' : ' (تنزيل)'}`;
     };
+    $('#saveProf', root)?.addEventListener('click', async () => {
+      const wRaw = $('#profWeight', root)?.value ?? '';
+      const aRaw = $('#profAge', root)?.value ?? '';
+      const w = parseFloat(wRaw), a = parseInt(aRaw, 10);
+      if (wRaw && !(w >= 30 && w <= 200)) return toast('الوزن لازم يكون بين ٣٠ و٢٠٠ كجم', 'err');
+      if (aRaw && !(a >= 10 && a <= 80)) return toast('العمر لازم يكون بين ١٠ و٨٠', 'err');
+      await db.setProfile({ weightKg: Number.isFinite(w) ? w : null, age: Number.isFinite(a) ? a : null });
+      toast('اتحفظت بيانات اللاعب');
+    });
     $('#expJson', root)?.addEventListener('click', async () => {
       await backupDownload();
       await refreshBackupLine();
