@@ -217,14 +217,18 @@ export class Detector {
 }
 
 // Draw detections on a canvas that is sized to the source pixels.
+// cls 0 = person (green), 1 = ball (amber), 2 = referee candidate (blue).
 export function drawBoxes(canvas, boxes, { lineWidth = 2 } = {}) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   for (const b of boxes) {
     const ball = b.cls === COCO.BALL;
-    ctx.strokeStyle = ball ? '#ffd166' : '#3ddc97';
+    const ref = b.cls === 2;
+    ctx.strokeStyle = ball ? '#ffd166' : ref ? '#7cc4ff' : '#3ddc97';
     ctx.lineWidth = ball ? lineWidth + 1 : lineWidth;
+    if (ref) ctx.setLineDash([6, 4]);
     ctx.strokeRect(b.x, b.y, b.w, b.h);
+    ctx.setLineDash([]);
     if (ball) {
       ctx.beginPath();
       ctx.arc(b.x + b.w / 2, b.y + b.h / 2, Math.max(b.w, b.h) / 2 + 4, 0, Math.PI * 2);
