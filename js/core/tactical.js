@@ -79,6 +79,22 @@ export function estimateFormation(players, dims = { length: 105, width: 68 }, te
   };
 }
 
+// Geometry for drawing the estimated formation: one polyline per line, in
+// pitch coordinates, ordered across the pitch. Returns a reason instead of an
+// empty drawing when there is nothing to draw.
+export function formationGeometry(formation, avg = {}) {
+  if (!formation?.ok || !formation.assignment) return { ok: false, reason: 'مفيش تشكيل محسوب للرسم' };
+  const lines = [[], [], []];
+  for (const [id, li] of Object.entries(formation.assignment)) {
+    const a = avg[id];
+    if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
+    (lines[li] ?? lines[0]).push({ id, x: a.x, y: a.y });
+  }
+  const out = lines.filter(l => l.length).map(l => l.sort((p, q) => p.y - q.y));
+  if (!out.length) return { ok: false, reason: 'مفيش مواضع متوسطة للاعبين' };
+  return { ok: true, lines: out, counts: out.map(l => l.length) };
+}
+
 // Per-player average position + zone profile.
 export function averagePositions(track, dims = { length: 105, width: 68 }) {
   const acc = {};
