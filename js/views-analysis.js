@@ -243,13 +243,14 @@ export const physical = {
       <div class="card" style="margin-top:12px">
         <h3>ترتيب اللاعبين</h3>
         <div class="table-wrap"><table>
-          <thead><tr><th>اللاعب</th><th>المسافة</th><th></th><th>جري عالي</th><th>انطلاقات</th><th>أقصى سرعة</th><th>ثقة التتبع</th><th>مش محسوب</th><th>الثقة</th></tr></thead>
+          <thead><tr><th>اللاعب</th><th>المسافة</th><th></th><th>جري عالي</th><th>انطلاقات</th><th>أقصى سرعة</th><th>ثقة أثناء ظهوره</th><th>ظهور</th><th>مش محسوب</th><th>الثقة</th></tr></thead>
           <tbody>${rows.map(r => `<tr>
             <td>${r.name}</td><td class="mono">${km(r.v.distance)} كم</td>
             <td style="width:120px">${bar(r.v.distance, maxD)}</td>
             <td class="mono">${fmt(r.v.hsrDistance)} م</td><td class="mono">${r.v.sprints}</td>
             <td class="mono">${fmt(r.v.maxSpeed)} كم/س</td>
             <td class="mono">${(() => { const seen = r.meta?.seen, lost = r.meta?.lost; if (seen == null || !(seen + lost)) return Math.round(r.v.coverage * 100) + '%'; return Math.round(100 * seen / (seen + lost)) + '%'; })()}</td>
+            <td class="mono">${(() => { const seen = r.meta?.seen, lost = r.meta?.lost, away = r.meta?.away; if (seen == null || !(seen + lost + away)) return '—'; return Math.round(100 * (seen + lost) / (seen + lost + away)) + '%'; })()}</td>
             <td class="mono">${fmt(r.v.lostSeconds ?? 0, 1)} ث</td>
             <td>${confBadge(r.v.marginPct)}</td></tr>`).join('')}</tbody></table></div>
       </div>
