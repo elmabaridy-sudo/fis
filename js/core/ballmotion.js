@@ -13,7 +13,7 @@
 // no browser and no model.
 
 const DEFAULT = {
-  bright: 150,        // a ball under floodlights reads bright; grass never does
+  bright: 120,        // loosened once: a ball on the grey net reads ~120-150, not 150+
   satMax: 45,         // white/grey: the channels sit close together
   minArea: 2,         // a 2x2 dot at 408 px wide is the smallest honest reading
   maxArea: 90,        // bigger than this is a shirt, a head or a line junction
@@ -25,7 +25,9 @@ const DEFAULT = {
   maxSpeed: 140,
   globalTol: 4,       // px/frame: closer than this to the camera motion = background
   minFrames: 3,       // three linked sightings before anything is reported
-  grassMin: 0.45,     // the blob must sit on grass, not in the crowd or on a board
+  grassMin: 0.30,     // loosened once: a ball next to the net has less grass around it
+  peak: true,         // the ball is the brightest thing in its neighbourhood
+  peakWin: 2,         // ...in a 5x5 window
 };
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -160,6 +162,22 @@ export function whiteBlobs(rgba, w, h, opts = {}) {
       // in the stands and a path on the touchline from being called a ball.
       const share = grassShare(rgba, w, h, cx, cy, 10);
       if (share < o.grassMin) continue;
+      // A ball is the brightest thing around it, even when it sits on the goal net:
+      // the net is grey and the ball is white. Nothing else on the pitch has that.
+      if (o.peak) {
+        let peak = 0;
+        for (let y = cy - o.peakWin; y <= cy + o.peakWin; y++) {
+          if (y < 0 || y >= h) continue;
+          for (let x = cx - o.peakWin; x <= cx + o.peakWin; x++) {
+            if (x < 0 || x >= w) continue;
+            const j = (y * w + x) * 4;
+            const m = Math.max(rgba[j], rgba[j + 1], rgba[j + 2]);
+            if (m > peak) peak = m;
+          }
+        }
+        const mine = Math.max(rgba[(cy * w + cx) * 4], rgba[(cy * w + cx) * 4 + 1], rgba[(cy * w + cx) * 4 + 2]);
+        if (mine < peak - 2) continue;
+      }
       blobs.push({ x: cx, y: cy, area, w: bw, h: bh, fill: Math.round(fill * 100) / 100, grass: Math.round(share * 100) / 100 });
     }
   }
