@@ -292,6 +292,11 @@ export const video = {
   mount(root) {
     videoEl = $('#vid', root);
     canvasEl = $('#calibCanvas', root);
+    // Declared up here on purpose: refreshTargets() below paints through drawFrame(),
+    // which reads dragIdx. While the declaration sat further down, the first paint
+    // after the video's metadata arrived threw "Cannot access 'dragIdx' before
+    // initialization" and the calibration overlay stayed blank.
+    let dragIdx = -1;
     if (state.video && state.video.blob instanceof Blob) {
       const url = URL.createObjectURL(state.video.blob);
       videoEl.src = url;
@@ -381,7 +386,6 @@ export const video = {
     // Tapping places a point, and the same finger can drag it until it sits on
     // the right spot. A loupe in the corner shows the pixels under the point, so
     // a phone user can land on a line instead of next to it.
-    let dragIdx = -1;
     const hitRadius = () => Math.max(16, canvasEl.width * 0.02);
     const localPt = e => canvasPoint(e.clientX, e.clientY, canvasEl.getBoundingClientRect(), canvasEl.width, canvasEl.height);
     const finishCalib = () => {
