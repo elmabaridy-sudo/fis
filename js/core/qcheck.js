@@ -49,10 +49,21 @@ export function qualityFromSamples(samples, opts = {}) {
     reasons.push(`الكرة ظهرت في ${ballFrames} من ${list.length} إطار (${Math.round(ballRate * 100)}%) — تتبع الكرة هيكون متقطّع`);
   }
 
+  // What the person holding the phone can actually change. A reason without a
+  // fix is a complaint; these are the two levers that move the numbers.
+  const advice = [];
+  if (mean < (opts.goodPersons ?? QCHECK.goodPersons)) {
+    advice.push('قرّب الكاميرا أو زوّم: اللاعبين لازم يبقوا أكبر في الكادر، وده بييجي من كاميرا ثابتة عالية أو زوم أقرب');
+  }
+  if (ballRate < (opts.someBall ?? QCHECK.someBall)) {
+    advice.push('الكرة مش باينة: من غير كرة متتبعة مفيش تمريرات ولا تسديدات ولا كرات ثابتة — صوّر أقرب للكرة أو بكاميرا أقرب');
+  }
+
   return {
     ok: true,
     verdict,
     usable: verdict !== 'weak',
+    advice,
     persons: { mean: r1(mean), min, max },
     ball: { frames: ballFrames, total: list.length, rate: Math.round(ballRate * 100) / 100 },
     msPerFrame: msPerFrame == null ? null : Math.round(msPerFrame),
@@ -72,5 +83,6 @@ export function qualityText(q) {
     `الكرة: ظهرت في ${q.ball.frames} من ${q.ball.total} إطار`,
   ];
   if (q.msPerFrame) parts.push(`${q.msPerFrame} مللي/إطار على الجهاز ده`);
-  return `${head} — ${parts.join('، ')}.${q.reasons.length ? ' ' + q.reasons.join('. ') + '.' : ''} ${q.note}`;
+  const fix = q.advice?.length ? ` اللي تعمله: ${q.advice.join(' · ')}.` : '';
+  return `${head} — ${parts.join('، ')}.${q.reasons.length ? ' ' + q.reasons.join('. ') + '.' : ''}${fix} ${q.note}`;
 }
