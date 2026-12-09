@@ -11,7 +11,7 @@ import { EVENT_TYPES } from './events.js';
 import { ratePlayer } from './analyst.js';
 import { phaseReport } from './core/phases.js';
 import { formationGeometry } from './core/tactical.js';
-import { layoutLabels, labelCollisions } from './core/labels.js';
+import { layoutLabels, labelCollisions, markersFor, arDigits } from './core/labels.js';
 import { loadEstimate } from './core/load.js';
 import { visiblePrefix } from './core/overlay.js';
 import { buildReport, reportHTML, eventsCSV, metricsCSV, reportJSON, buildWorkbook, buildDeck } from './report.js';
@@ -372,30 +372,7 @@ export const tactical = {
         x0: m.X(0) + 2, y0: m.Y(0) + 2,
         x1: m.X(D.length) - 2, y1: m.Y(D.width) - 2,
       };
-      // state.averagePositions is built for our team; the opponent's averages
-      // come from the same tracked frames so both sides are drawn.
-      const avgOf = (id) => {
-        if (ap[id] && Number.isFinite(ap[id].x)) return ap[id];
-        let sx = 0, sy = 0, n = 0;
-        for (const f of state.track?.frames ?? []) {
-          const p = f.pos?.[id];
-          if (p && p[2] >= 0.3 && Number.isFinite(p[0])) { sx += p[0]; sy += p[1]; n++; }
-        }
-        return n ? { x: sx / n, y: sy / n } : null;
-      };
-      const discs = [];
-      for (const [team, color] of [['A', 'rgba(57,217,138,.9)'], ['B', 'rgba(90,169,255,.9)']]) {
-        const ids = roster.filter(p => p.team === team).map(p => p.id);
-        ids.forEach((id, i) => {
-          const a = avgOf(id);
-          if (!a || !Number.isFinite(a.x)) return;
-          discs.push({
-            id, team, color, num: String(i + 1),
-            x: m.X(a.x), y: m.Y(a.y), r: 12,
-            label: roster.find(p => p.id === id)?.label ?? id,
-          });
-        });
-      }
+      const discs = markersFor(roster, state.track?.frames ?? [], ap, m);
       c.font = 'bold 11px sans-serif';
       for (const d of discs) d.w = Math.ceil(c.measureText(d.label).width) + 6;
       const items = discs.map(d => ({ id: d.id, x: d.x, y: d.y, r: d.r, w: d.w, h: 16 }));
@@ -409,7 +386,7 @@ export const tactical = {
         fg.lines.forEach((line, i) => {
           if (!line.length) return;
           const top = line.reduce((a, b) => (m.Y(b.y) < m.Y(a.y) ? b : a), line[0]);
-          const txt = `خط ${i + 1} (${line.length})`;
+          const txt = `خط ${arDigits(i + 1)} · ${arDigits(line.length)} لاعبين`;
           lineTexts.push({ txt, x: m.X(top.x), y: m.Y(top.y) });
           items.push({ id: 'line' + i, x: m.X(top.x), y: m.Y(top.y), r: 12, w: Math.ceil(c.measureText(txt).width) + 8, h: 17 });
         });
