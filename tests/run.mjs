@@ -250,6 +250,19 @@ import * as PIPE from '../js/pipeline.js';
   for (let i = 0; i < flatA.length; i++) maxDiff = Math.max(maxDiff, Math.abs(flatA[i] - flatB[i]));
   ok('camera motion: tracker gray and cammotion gray are the same plane', maxDiff === 0, `max diff ${maxDiff}`);
 
+  // A stored video row is only usable when its Blob survived. An old row that kept the
+  // name and lost the bytes won the pick, so the video screen showed a file name and a
+  // saved calibration over a video that could not play.
+  const realBlob = new Blob([new Uint8Array(4)], { type: 'video/mp4' });
+  const rowsA = [{ id: 'a', name: 'clip.mp4' }, { id: 'b', name: 'cross2.mp4', blob: realBlob }];
+  const pickedA = LOAD.selectVideo(rowsA);
+  ok('video pick: a row with a Blob beats an older row without one', pickedA?.id === 'b' && !pickedA.missingBlob, JSON.stringify({ id: pickedA?.id, missing: pickedA?.missingBlob }));
+  const pickedB = LOAD.selectVideo([{ id: 'a', name: 'clip.mp4' }, { id: 'b', name: 'cross2.mp4' }]);
+  ok('video pick: no row has a Blob -> the first comes back flagged', pickedB?.id === 'a' && pickedB.missingBlob === true, JSON.stringify(pickedB));
+  const pickedC = LOAD.selectVideo([{ id: 'a', name: 'clip.mp4', blob: realBlob }]);
+  ok('video pick: a single good row is picked clean', pickedC?.id === 'a' && !pickedC.missingBlob);
+  ok('video pick: nothing stored -> null', LOAD.selectVideo([]) === null && LOAD.selectVideo(null) === null);
+
   const acc = CAM.accumulateMotion([m, m, m]);
   near('camera motion: three moves accumulate', acc.x, 15, 1.5, ' px');
   const broken = CAM.accumulateMotion([m, { ok: false }]);
