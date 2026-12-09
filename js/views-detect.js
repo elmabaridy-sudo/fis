@@ -80,6 +80,7 @@ export const detect = {
           <li>مفيش تتبّع هوية هنا: الكشف يعرف «فيه لاعب في المكان ده» في كل إطار، لكن ربط نفس اللاعب بين الإطارات بيحصل في شاشة «تحليل الفيديو».</li>
           <li>مفيش تحويل لإحداثيات الملعب في الشاشة دي — يحتاج معايرة الملعب الأول (شاشة تحليل الفيديو).</li>
           <li>موديل COCO بيتعرّف على «الشخص» ككائن عام، مش لاعب كرة متخصص؛ اللاعبين المتلاصقين أو البعيدين جدًا ممكن يفوتوه.</li>
+          <li>تصنيف الحكم بلون الطقم مش سحر: حكم لابس لون قريب من أحد الفريقين، أو لقطة بعيدة جدًا، مش هيتصنّف — والشاشة بتقول صفر بدل ما تخمّن.</li>
           <li>كلاس «الكرة» في COCO ضعيف على لقطات المباريات (الكرة صغيرة وسريعة). الأرقام تحت بتقول نسبة الإطارات اللي فيها كرة فعلًا.</li>
         </ul>
       </div>`;
@@ -202,7 +203,7 @@ export const detect = {
 
       msg.textContent = 'الكشف خلص — جارٍ تتبع اللاعبين من الكشف…';
       try {
-        const { seeds } = seedsFromDetection(det, det.params.from, 960);
+        const { seeds, droppedRefs } = seedsFromDetection(det, det.params.from, 960);
         if (!seeds.length) { msg.textContent = 'الكشف ملقاش لاعبين كبار كفاية في بداية المقطع — مفيش تتبع ممكن.'; return; }
         const track = await runAutoTrack({
           video: videoEl, calib: state.calib, seeds,
@@ -229,7 +230,7 @@ export const detect = {
                (متوسط ${fmt(c.meanMag, 1)} بكسل/إطار، أقصى ${fmt(c.maxMag, 1)}، إجمالي إزاحة ${fmt(c.totalShift.x, 0)}×${fmt(c.totalShift.y, 0)} بكسل).
                ${c.compensated < c.frames ? `${c.frames - c.compensated} إطار من غير تعويض (المشهد اتغير أكتر من اللازم).` : ''}
                التعويض إزاحة فقط، وبحد أقصى ٤٨ بكسل بين الإطارات — التكبير/التصغير والدوران والحركة الأسرع من كده مش متعوّضين.</span>`;
-        msg.innerHTML = `تم: ${det.stats.frames} إطار كشف · ${track.frames.length} إطار تتبع · <b>${n} حدث مرشح</b> للمراجعة.${camLine}${why0}
+        msg.innerHTML = `تم: ${det.stats.frames} إطار كشف · ${track.frames.length} إطار تتبع · <b>${n} حدث مرشح</b> للمراجعة.${droppedRefs ? ` الحكم اتشال من هويات التتبع (${droppedRefs} صندوق).` : ''}${camLine}${why0}
           <div class="row" style="margin-top:8px"><button class="btn small" id="autoEvents">راجع الأحداث</button>
           <button class="btn small ghost" id="autoCoach">لوحة المدرب</button></div>`;
         $('#autoEvents', box)?.addEventListener('click', () => { location.hash = '#/events'; });
@@ -258,8 +259,25 @@ function paintFrame(root, frame) {
   const ov = $('#dmOverlay', root);
   if (!ov || !videoEl) return;
   if (ov.width !== videoEl.videoWidth) { ov.width = videoEl.videoWidth; ov.height = videoEl.videoHeight; }
-  const boxes = (frame.boxes ?? []).map(b => ({ cls: b.c === 1 ? COCO.BALL : COCO.PERSON, score: b.s, x: b.x, y: b.y, w: b.w, h: b.h }));
+  // الصندوق الأزرق المتقطع = مرشح حكم (طقم غامق بعيد عن لوني الفريقين).
+  let pi = -1;
+  const boxes = (frame.boxes ?? []).map(b => {
+    if (b.c === 1) return { cls: COCO.BALL, score: b.s, x: b.x, y: b.y, w: b.w, h: b.h };
+    pi++;
+    const ref = frame.roles?.[pi] === 'referee';
+    return { cls: ref ? 2 : COCO.PERSON, score: b.s, x: b.x, y: b.y, w: b.w, h: b.h };
+  });
   drawBoxes(ov, boxes);
+}
+
+function hex(rgb) {
+  const h = v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+  return '#' + h(rgb[0]) + h(rgb[1]) + h(rgb[2]);
+}
+
+function swatch(rgb) {
+  const c = hex(rgb);
+  return `<span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${c};border:1px solid rgba(255,255,255,.35);vertical-align:-2px"></span> <span class="mono">${c}</span>`;
 }
 
 function renderResult(root, d) {
@@ -268,6 +286,10 @@ function renderResult(root, d) {
   const s = d.stats;
   const slow = !s.realtime;
   const ballPct = s.frames ? Math.round((s.ballFrames / s.frames) * 100) : 0;
+  const kit = s.kit;
+  const playersSub = kit && kit.refereeBoxes
+    ? `أقصى ${s.maxPersons} · بعد استبعاد الحكم ${fmt(kit.avgPlayers, 1)}`
+    : `أقصى ${s.maxPersons}`;
 
   host.innerHTML = `
     <div class="card" style="margin-top:10px">
@@ -275,7 +297,8 @@ function renderResult(root, d) {
         <span class="badge ${slow ? 'warn' : 'ok'}">${slow ? 'أبطأ من الزمن الحقيقي' : 'أسرع من الزمن الحقيقي'}</span></div>
       <div class="kpis" style="margin-top:8px">
         ${kpi('إطارات محللة', fmt(s.frames, 0), `${timeFmt(d.params.from)} → ${timeFmt(d.params.to)} · ${d.params.fps} إطار/ث`)}
-        ${kpi('متوسط اللاعبين/إطار', fmt(s.avgPersons, 1), `أقصى ${s.maxPersons}`)}
+        ${kpi('متوسط اللاعبين/إطار', fmt(s.avgPersons, 1), playersSub)}
+        ${kit ? kpi('حكم (مرشح)/إطار', fmt(kit.avgReferees, 1), kit.refereeBoxes ? `${kit.refereeBoxes} صندوق في ${kit.refereeFrames} إطار` : 'مفيش ولا واحد') : ''}
         ${kpi('إطارات فيها كرة', `${ballPct}%`, `${s.ballFrames} من ${s.frames}`)}
         ${kpi('زمن الإطار', `${fmt(s.avgMs, 0)} م.ث`, `وسيط ${fmt(s.medianMs, 0)} · p95 ${fmt(s.p95Ms, 0)}`)}
         ${kpi('سرعة المعالجة', `${fmt(s.inferFps, 1)} إطار/ث`, `مطلوب ${d.params.fps}`)}
@@ -290,6 +313,19 @@ function renderResult(root, d) {
         كلاس «الكرة» في COCO ضعيف على لقطات المباريات (الكرة صغيرة وسريعة). الطريقة الشغالة حاليًا: علّم الكرة يدويًا
         من شاشة «تحليل الفيديو» بخيار «الهوية التالية كرة».</p>` : ''}
       ${s.zeroFrames ? `<p class="muted small" style="margin-top:6px">${s.zeroFrames} إطار من غير أي لاعب مكتشف (لقطة بعيدة، أو إضاءة ضعيفة، أو إطار غامق).</p>` : ''}
+      ${kit ? `<div class="card" style="margin-top:10px">
+        <h3>طقم الفريقين وطقم الحكم</h3>
+        <p class="small" style="margin-top:6px">${kit.teams === 2
+          ? `الفريقان اتفرّقوا بلون الطقم: <b>A</b> ${swatch(kit.palette[0].rgb)} (${kit.palette[0].n} عينة) · <b>B</b> ${swatch(kit.palette[1].rgb)} (${kit.palette[1].n} عينة) — المسافة بين الطقمين ${fmt(kit.separation, 0)}.`
+          : kit.palette.length
+            ? `طقم واحد بس اتقرأ في المقطع (${swatch(kit.palette[0].rgb)}، ${kit.palette[0].n} عينة) — مفيش لونين مختلفين، فمفيش تصنيف فريقين.`
+            : `مفيش طقم اتقرأ: كل الصناديق كانت صغيرة أو من غير بكسل كفاية.`}</p>
+        <p class="small" style="margin-top:6px">${kit.refereeBoxes
+          ? `الحكم: <b>${kit.refereeBoxes}</b> صندوق في <b>${kit.refereeFrames}</b> من <b>${kit.detFrames}</b> إطار (متوسط ${fmt(kit.avgReferees, 1)} لكل إطار). الحكم مستبعد من متوسط اللاعبين ومن هويات التتبع، وصندوقه أزرق متقطع على الفيديو.`
+          : `مفيش صندوق اتقال عليه «حكم» في المقطع ده. مش معناه إن مفيش حكم: ممكن يكون بره الكادر، أو لابس لون قريب من لون أحد الفريقين.`}</p>
+        ${kit.otherKitBoxes ? `<p class="small muted" style="margin-top:6px">${kit.otherKitBoxes} صندوق بلون مختلف عن الفريقين بس مش غامق (غالبًا حارس) — دول سايبينهم لاعبين لأننا مش متأكدين، وبيتقروا «طقم مختلف» مش «حكم».</p>` : ''}
+        <p class="muted small" style="margin-top:6px">التصنيف من لون الجزء العلوي بس (٢٢٪–٥٥٪ من ارتفاع الصندوق)، ومقاس على ${fmt(kit.ms, 0)} م.ث من زمن الكشف كله. صندوق صغير أو إضاءة غامقة = «لون مش مقروء»، ومفيش تخمين مكانه.</p>
+      </div>` : ''}
       <div class="row" style="margin-top:10px">
         <button class="btn small" id="dmToTrack">استخدام الكشف في التتبع</button>
         <button class="btn small ghost" id="dmExport">تصدير JSON</button>
@@ -308,7 +344,7 @@ function renderResult(root, d) {
     const show = async i => {
       const f = d.frames[i];
       if (!f) return;
-      $('#dmScrubTxt', root).textContent = `${timeFmt(f.t)} · ${f.boxes.filter(b => b.c === 0).length} لاعب`;
+      $('#dmScrubTxt', root).textContent = `${timeFmt(f.t)} · ${f.boxes.filter(b => b.c === 0).length} لاعب${(f.roles ?? []).filter(r => r === 'referee').length ? ` · ${(f.roles ?? []).filter(r => r === 'referee').length} حكم` : ''}`;
       await seekExact(videoEl, f.t);
       paintFrame(root, f);
     };
