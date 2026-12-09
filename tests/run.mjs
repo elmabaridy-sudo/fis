@@ -2455,6 +2455,8 @@ import * as PIPE from '../js/pipeline.js';
   ok('the per-frame seek is bounded, so a hung seek cannot freeze the run',
     src.includes('Promise.race([seek(videoEl, t)'),
     src.includes('Promise.race([seek(videoEl, t)') ? 'frameRGBA awaits a raced seek' : 'unbounded await seek in frameRGBA');
+  ok('a tap during a live run is announced above the loop, not only in the line the loop rewrites',
+    /if \(ptRun\) \{[^}]*toast\(why/.test(src));
   const ps = src.indexOf('const ptStatus = (msg, kind)');
   ok('a repeated message still blinks instead of standing still',
     ps > -1 && src.slice(ps, ps + 900).includes('requestAnimationFrame'));
