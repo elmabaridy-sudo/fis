@@ -1392,6 +1392,17 @@ import * as GT from '../js/core/groundtruth.js';
   ok('no path, no ratio', PT.pathStats([]).ratio === null && PT.pathStats(null).ratio === null);
 }
 
+/* ---------- reading controls that may not be on the page ---------- */
+{
+  const G = await import('../js/core/guard.js');
+  const make = (present) => (id) => (present.includes(id) ? { value: 'v' + id } : null);
+  ok('all controls present gives them back',
+    !!G.readAll(make(['#a', '#b']), null, ['#a', '#b']));
+  ok('one missing control gives null instead of a crash',
+    G.readAll(make(['#a']), null, ['#a', '#b']) === null);
+  ok('nothing asked for gives null', G.readAll(make(['#a']), null, []) === null);
+}
+
 /* ---------- summary ---------- */
 const failed = results.filter(r => r[0] === 'FAIL');
 for (const [st, name, detail] of results) {
