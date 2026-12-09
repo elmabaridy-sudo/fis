@@ -508,3 +508,23 @@ export function detectFoulCandidates(frames, dims = DEFAULT_DIMS, opts = {}) {
   }
   return out;
 }
+
+/**
+ * Defensive actions as confirmed events, per team. Candidates are counted apart:
+ * a tackle the analyst has not confirmed is not a tackle yet.
+ */
+export function defensiveSummary(events) {
+  const DEF = ['tackle', 'interception', 'recovery', 'loss'];
+  const mk = () => ({ tackle: 0, interception: 0, recovery: 0, loss: 0, total: 0 });
+  const out = { A: mk(), B: mk(), candidates: 0, unknownTeam: 0 };
+  for (const e of events ?? []) {
+    if (!e || !DEF.includes(e.type)) continue;
+    if (e.status === 'rejected') continue;
+    if (e.status === 'candidate') { out.candidates++; continue; }
+    const t = e.team === 'A' || e.team === 'B' ? e.team : null;
+    if (!t) { out.unknownTeam++; continue; }
+    out[t][e.type]++;
+    out[t].total++;
+  }
+  return out;
+}
