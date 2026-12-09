@@ -1,5 +1,5 @@
 // FIS service worker: caches the whole app shell so it runs with no network.
-const VERSION = 'fis-v1.6.17';
+const VERSION = 'fis-v1.6.18';
 // The AI runtime and the model are large, so they are not precached with the shell:
 // they are cached the first time the detection screen actually loads them, and kept
 // across app updates so the feature keeps working offline afterwards.
@@ -15,7 +15,17 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // cache:'reload' skips the browser's HTTP cache. Without it a new version can
+  // precache the previous copy of a file that the HTTP cache still holds, and the
+  // app then runs old code after a deploy for up to ten minutes.
+  e.waitUntil(caches.open(VERSION).then(async c => {
+    await Promise.all(ASSETS.map(async u => {
+      try {
+        const res = await fetch(u, { cache: 'reload' });
+        if (res && res.ok) await c.put(u, res);
+      } catch { /* one missing file must not fail the whole install */ }
+    }));
+  }).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -43,7 +53,7 @@ self.addEventListener('fetch', e => {
   }
   if (url.origin !== location.origin) return;   // leave other third-party requests alone
   e.respondWith(
-    fetch(e.request).then(res => {
+    fetch(e.request, { cache: 'no-cache' }).then(res => {
       if (res && res.ok) {
         const copy = res.clone();
         caches.open(VERSION).then(c => c.put(e.request, copy)).catch(() => {});
