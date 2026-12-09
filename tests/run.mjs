@@ -18,6 +18,7 @@ import * as P from '../js/core/pitch.js';
 import * as MET from '../js/core/metrics.js';
 import * as HM from '../js/core/heatmap.js';
 import * as TAC from '../js/core/tactical.js';
+import { defensiveLine } from '../js/core/defline.js';
 import * as CAM from '../js/core/cammotion.js';
 import * as TR from '../js/tracker.js';
 import * as EV from '../js/events.js';
@@ -260,6 +261,26 @@ import * as TM from '../js/core/trackmerge.js';
   ok('formation estimated as 4-4-2', f.ok && f.shape === '4-4-2', f.shape ?? f.reason);
   ok('line gaps are positive', f.gaps.every(g => g > 0));
   ok('formation refuses with 5 players', !TAC.estimateFormation(players.slice(0, 5)).ok);
+  // #17: a 9-player frame must not be labelled 4-4-2 — the shape is withheld
+  // and the real tracked count is stated instead.
+  const f9 = TAC.estimateFormation(players.slice(0, 9));
+  ok('formation withheld below 10 players', !f9.ok && f9.players === 9, f9.ok ? f9.shape : f9.reason);
+  ok('withheld formation names the real count', /9/.test(f9.reason ?? ''), f9.reason);
+
+  const dl = defensiveLine(series);
+  ok('defensive line depth ~15 m', dl.ok && Math.abs(dl.depth - 15) < 1.5, `depth=${dl.depth}`);
+  ok('defensive line holds 4 players', dl.ok && Math.abs(dl.linePlayers - 4) < 0.6, `n=${dl.linePlayers}`);
+  ok('defensive line span ~48 m', dl.ok && Math.abs(dl.span - 48) < 5, `span=${dl.span}`);
+  ok('defensive line refuses 2 players', !defensiveLine([{ t: 0, points: [{ id: 'a', x: 10, y: 10 }, { id: 'b', x: 11, y: 12 }] }]).ok);
+  ok('defensive line reason names the shortfall', /محتاج 3/.test(defensiveLine([]).reason ?? ''));
+  // it must follow the deepest player, not a fixed value: push the whole block 10 m
+  // toward its own goal (x - 10) and the line has to move with it.
+  const shifted = defensiveLine(TAC.shapeSeries({
+    fps: 5,
+    players: ids.map((id, j) => ({ id, team: 'A' })),
+    frames: frames.map(f => ({ t: f.t, pos: Object.fromEntries(Object.entries(f.pos).map(([id, p]) => [id, [p[0] - 10, p[1], p[2]]])) })),
+  }, ids));
+  ok('defensive line moves with the deepest player', shifted.ok && Math.abs(shifted.depth - 5) < 1.5, `depth=${shifted.depth}`);
 
   const sup = TAC.superiority(track);
   ok('superiority covers all thirds', Object.keys(sup).length >= 2);
@@ -1532,11 +1553,11 @@ import * as TM from '../js/core/trackmerge.js';
 
   const avg = {};
   let k = 0;
-  for (const ax of [20, 50, 80]) for (const ay of [15, 34, 55]) avg['p' + (++k)] = { x: ax, y: ay };
+  for (const ax of [20, 50, 80]) for (const ay of [15, 28, 42, 55]) avg['p' + (++k)] = { x: ax, y: ay };
   const form = TAC.estimateFormation(Object.entries(avg).map(([id, a]) => ({ id, avg: a })), { length: 105, width: 68 }, 'right');
   const g = TAC.formationGeometry(form, avg);
   ok('formation geometry draws one line per estimated row', g.ok && g.lines.length === 3, JSON.stringify(g.counts));
-  ok('each drawn line holds exactly its own row of players', g.counts.every(c => c === 3), JSON.stringify(g.counts));
+  ok('each drawn line holds exactly its own row of players', g.counts.every(c => c === 4), JSON.stringify(g.counts));
   ok('players inside a drawn line are ordered across the pitch',
     g.lines.every(l => l.every((q, i) => i === 0 || l[i - 1].y <= q.y)));
   const none = TAC.formationGeometry({ ok: false }, {});
