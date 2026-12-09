@@ -14,7 +14,7 @@
 
 const DEFAULT = {
   bright: 120,        // loosened once: a ball on the grey net reads ~120-150, not 150+
-  satMax: 45,         // white/grey: the channels sit close together
+  satMax: 110,        // a ball on grass reads yellow-white (222,246,154): max-min 92, not 45
   minArea: 2,         // a 2x2 dot at 408 px wide is the smallest honest reading
   maxArea: 90,        // bigger than this is a shirt, a head or a line junction
   aspect: 2.2,        // width/height outside 1/2.2..2.2 is a line, not a dot
