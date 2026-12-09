@@ -12,6 +12,7 @@ import { Detector } from './core/yolo.js';
 import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
 import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire, shirtBlobs, mergeBlobs, restoreBeforeMerge } from './core/playertrack.js';
+import { createRun, stepRun, finishRun } from './core/trackrun.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
 import { shotXg, xgNote, xgTotal, SHOT_TYPES } from './core/xg.js';
 
@@ -755,7 +756,7 @@ export const video = {
       // Green = held with a confident match, amber = the box is a guess (the
       // player was just re-found, so a swap between team-mates is possible),
       // red = lost. The analyst has to be able to see which is which.
-      const trail = [];
+      let trail = [];
       const drawBox = (b, state) => {
         if (!oc) return;
         oc.clearRect(0, 0, ov.width, ov.height);
@@ -776,106 +777,24 @@ export const video = {
       };
       ptRun = { stop: false };
       const total = Math.round(dur * fps);
-      let vel = { x: 0, y: 0 }, prevExt = ext0, lostRun = 0, lost = 0, firstLost = null, conf = 0;
-      let mergedHold = false, mergeRewound = false;
-      const hist = [];
-      let unsure = 0, sinceGap = null, lastWasLost = false, reacq = 0, pendingRefind = null;
-      const steps = [];
-      let prevFrame = { data: f0.rgba, width: f0.w, height: f0.h };
+      // The loop itself lives in core/trackrun.js so the offline harness can run
+      // exactly the same code over the same clip and its numbers mean something.
+      const run = createRun({ key, box, refScore, extent: ext0, frame0: f0, fps, dur, calibH: H });
+      trail = run.trail;
       const stopBtn = $('#ptStop', root); if (stopBtn) stopBtn.style.display = '';
       ptStatus(`بيتتبع… 0 من ${total} إطار`);
-      for (let i = 1; i <= total; i++) {
+      while (!run.done) {
         if (ptRun.stop || cancelRun) break;
-        const f = await frameRGBA(t0 + i / fps);
-        // Camera pan moves every pixel, so it is measured and taken out before
-        // a tracked position is allowed to become a distance in metres.
-        const mv = estimateMotion(prevFrame, { data: f.rgba, width: f.w, height: f.h }, { maxShift: 48 });
-        const shift = mv?.ok ? { dx: mv.dx, dy: mv.dy } : null;
-        prevFrame = { data: f.rgba, width: f.w, height: f.h };
-        // Two team-mates in the same kit crossing make one wide blob. The extent
-        // measured inside the search window cannot see that, so the whole frame
-        // is scanned: while he is inside such a blob the identity is unknown and
-        // the box holds where he was instead of sliding onto the other man.
-        const mergedBlob = mergeBlobs(shirtBlobs(colorMask(f.rgba, f.w, f.h, key), f.w, f.h), box, prevExt);
-        mergedHold = !!mergedBlob;
-        // The box has already slid a frame or two toward the middle of the two
-        // men by the time the blob is wide enough to see, and the velocity slid
-        // with it. Rewind both to the frame before the crossing, otherwise the
-        // direction test judges the wrong man to be the one ahead.
-        if (mergedHold && !mergeRewound) {
-          const bk = restoreBeforeMerge(hist, 2);
-          if (bk) { box = bk.box; vel = bk.vel; }
-          mergeRewound = true;
-        } else if (!mergedHold) mergeRewound = false;
-        const pred = { x: box.x + box.w / 2 + vel.x, y: box.y + box.h / 2 + vel.y };
-        const r = trackColorStep(f.rgba, f.w, f.h, box, key, { pred, refScore, vel, prevExtent: prevExt });
-        if (mergedHold) { r.lost = true; r.reason = 'merged'; }
-        if (!r.lost) {
-          const dx = r.cx - (box.x + box.w / 2), dy = r.cy - (box.y + box.h / 2);
-          vel = { x: 0.6 * vel.x + 0.4 * dx, y: 0.6 * vel.y + 0.4 * dy };
-          box = { ...r.box }; if (r.extent) prevExt = r.extent;
-          lostRun = 0; conf++;
-          // A re-find only counts once the player stays found: one lucky frame
-          // around a team-mate in the same kit is not the identity coming back.
-          if (pendingRefind != null) { pendingRefind--; if (pendingRefind <= 0) { reacq++; pendingRefind = null; } }
-          if (sinceGap == null && lostRun === 0 && lastWasLost) { sinceGap = 3; lastWasLost = false; }
-          let thisUnsure = false;
-          if (sinceGap != null && sinceGap > 0) { unsure++; thisUnsure = true; sinceGap--; if (sinceGap === 0) sinceGap = null; }
-          steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: false, unsure: thisUnsure, shift });
-          hist.push({ box: { ...box }, vel: { ...vel } });
-          if (hist.length > 12) hist.shift();
-          trail.push([box.x + box.w / 2, box.y + box.h / 2]);
-          drawBox(box, thisUnsure ? 'unsure' : 'ok');
-        } else {
-          lost++; if (firstLost == null) firstLost = i; lostRun++;
-          // Keep the direction he was running: the re-find needs it to tell him
-          // from a team-mate in the same kit who is nearer but behind him.
-          const velBefore = { ...vel };
-          if (!mergedHold) vel = { x: 0, y: 0 };
-          // He is gone from the window around where he was. Before calling the
-          // identity lost, look for the same shirt anywhere in the frame: the
-          // gate (density + depth) decides, and the frames right after a
-          // re-find are marked uncertain because a team-mate swap is possible.
-          const mask = colorMask(f.rgba, f.w, f.h, key);
-          const back = mergedHold ? null : reacquire(mask, f.w, f.h, {
-            refScore, prevExtent: prevExt,
-            last: { x: box.x + box.w / 2, y: box.y + box.h / 2 },
-            // How far he could plausibly have moved while out of sight. The
-            // allowance stops growing after a few frames: a long absence is not
-            // a licence to reach a team-mate in the same kit across the frame.
-            maxTravel: Math.max(box.w, box.h) * 1.2 * Math.max(1, Math.min(3, lostRun)),
-            vel: velBefore,
-            travelFrames: Math.max(1, Math.min(3, lostRun)),
-          });
-          // A blob behind the direction he was running is a team-mate, not him.
-          // Taking it would hand the identity over silently; reporting lost is
-          // the honest answer, and the analyst can see it on the frame.
-          if (back && back.suspect) {
-            pendingRefind = null; unsure++; lastWasLost = true;
-            steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: true, shift });
-            drawBox(box, 'lost');
-            if (lostRun > 6) break;
-            continue;
-          }
-          if (back) {
-            pendingRefind = 3;
-            const nb = { x: Math.round(back.cx - box.w / 2), y: Math.round(back.cy - box.h / 2), w: box.w, h: box.h };
-            box = nb; prevExt = { h: back.h, n: back.n };
-            lostRun = 0; sinceGap = back.suspect ? 6 : 3; lastWasLost = false; unsure++;
-            if (back.suspect) ptStatus('اشتباه تبديل هوية: اللاعب اللي اتلقى ورا اتجاه الجري — الإطارات الجاية متأشرة كغير مؤكدة.', 'bad');
-            steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: false, unsure: true, shift });
-            trail.push([box.x + box.w / 2, box.y + box.h / 2]);
-            drawBox(box, 'unsure');
-          } else {
-            pendingRefind = null; unsure++; lastWasLost = true;
-            steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: true, shift });
-            drawBox(box, 'lost');
-            if (lostRun > 6) break;
-          }
-        }
-        ptStatus(`بيتتبع… ${i} من ${total} إطار · واثق ${conf} · ضاع ${lost} · غير مؤكد ${unsure}`
-          + (reacq ? ` · رجعته ${reacq} مرة` : ''));
+        const f = await frameRGBA(t0 + run.i / fps);
+        const ev = stepRun(run, f);
+        if (ev.draw) drawBox(ev.draw.box, ev.draw.state);
+        if (ev.notice === 'suspect') ptStatus('اشتباه تبديل هوية: اللاعب اللي اتلقى ورا اتجاه الجري — الإطارات الجاية متأشرة كغير مؤكدة.', 'bad');
+        const p = ev.progress;
+        ptStatus(`بيتتبع… ${p.i} من ${p.total} إطار · واثق ${p.conf} · ضاع ${p.lost} · غير مؤكد ${p.unsure}`
+          + (p.reacq ? ` · رجعته ${p.reacq} مرة` : ''));
       }
+      const fin = finishRun(run);
+      const { steps, conf, lost, unsure, reacq, firstLost } = fin;
       const firstLostT = firstLost == null ? null : (t0 + firstLost / fps).toFixed(2);
       const dist = H ? trackMetres(steps, H, { fps }) : { metres: null, frames: 0, gaps: 0, uncertain: unsure, uncertainSeconds: null, reason: 'no-calibration' };
       const metres = dist.metres == null
