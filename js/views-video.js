@@ -1433,7 +1433,9 @@ export const events = {
       }
       if (state.shape?.line?.ok) stats.push({ label: 'خط الدفاع', value: `${fmt(state.shape.line.depth)} م` });
       if (state.formation?.ok) stats.push({ label: 'التشكيل التقديري', value: state.formation.shape });
-      const endCard = { title: 'الأرقام من التتبع', stats };
+      // A card that promises numbers and has none is worse than no card: it is
+      // only built when at least one measured figure exists.
+      const endCard = stats.length ? { title: 'الأرقام من التتبع', stats } : null;
       const lowerThirdFor = (t) => {
         const near = evs
           .map(e => ({ e, d: Math.abs(e.t - t) }))
@@ -1446,7 +1448,7 @@ export const events = {
       };
       const m = modal({
         title: 'فيديو تحليلي جاهز للنشر',
-        body: `<p class="small">الفيديو بيطلع مركّب: كارت عنوان في الأول (${titleCard.title})، شريط عنوان فوق، شريط سفلي باسم اللحظة (اسم الحدث + الوقت)، تعليق عند كل حدث (${caps.length} تعليق)، وكارت أرقام في الآخر فيه ${stats.length} رقم مقاس. كل بلوك نص على بلاطة غامقة جوه هامش آمن ٥٪.</p>
+        body: `<p class="small">الفيديو بيطلع مركّب: كارت عنوان في الأول (${titleCard.title})، شريط عنوان فوق، شريط سفلي باسم اللحظة (اسم الحدث + الوقت)، تعليق عند كل حدث (${caps.length} تعليق)، ${endCard ? `وكارت أرقام في الآخر فيه ${stats.length} رقم مقاس` : 'ومن غير كارت أرقام، لأن مفيش أرقام مقاسة في الماتش ده'}. كل بلوك نص على بلاطة غامقة جوه هامش آمن ٥٪.</p>
           <label class="field">من (ث)<input id="avFrom" type="number" min="0" step="1" value="0"></label>
           <label class="field">إلى (ث)<input id="avTo" type="number" min="1" step="1" value="${Math.round(Math.min(dur, 90))}"></label>
           <p class="muted small" style="margin-top:8px">التسجيل بياخد وقت المقطع نفسه تقريبًا، وفيديو فقط من غير صوت.</p>
