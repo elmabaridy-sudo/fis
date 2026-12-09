@@ -422,6 +422,16 @@ export function rankRefind(cands, { last = null, vel = null, travelFrames = 1 } 
   });
   scored.sort((a, b) => a.cost - b.cost);
   const best = scored[0];
+  // #49: two candidates near enough to each other are not a decision. A player who was
+  // out of sight can be either of them, and picking one hands the identity to the wrong
+  // man silently. Near-equal comes back as ambiguous, and the caller keeps him lost.
+  if (scored.length > 1) {
+    const second = scored[1];
+    const gap = second.cost - best.cost;
+    if (gap <= Math.max(4, best.cost * 0.35)) {
+      return { ambiguous: true, gap, best: best.blob, second: second.blob };
+    }
+  }
   return { blob: best.blob, suspect: best.behind, cos: best.cos, toPred: best.toPred, ranked: scored };
 }
 
@@ -502,6 +512,7 @@ export function reacquire(mask, w, h, opts = {}) {
   if (!cands.length) return null;
   if (!last) return cands.sort((a, b) => b.n - a.n)[0];
   const pick = rankRefind(cands, { last, vel: opts.vel ?? null, travelFrames: opts.travelFrames ?? 1 });
+  if (pick?.ambiguous) return { ambiguous: true };
   return pick ? { ...pick.blob, suspect: pick.suspect, cos: pick.cos } : null;
 }
 
