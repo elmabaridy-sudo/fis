@@ -844,6 +844,8 @@ export const video = {
         const p = ev.progress;
         ptStatus(`بيتتبع… ${p.i} من ${p.total} إطار · واثق ${p.conf} · ضاع ${p.lost} · غير مؤكد ${p.unsure}`
           + (p.reacq ? ` · رجعته ${p.reacq} مرة` : ''));
+        // #36: one breath per frame, so the stop button and the video controls stay usable.
+        await new Promise(r => setTimeout(r, 0));
       }
       const fin = finishRun(run);
       const { steps, conf, lost, unsure, reacq, firstLost } = fin;
@@ -1128,22 +1130,29 @@ export const video = {
       // Frames whose estimate is not trustworthy keep their raw position and are counted.
       let prevRGBA = null, accX = 0, accY = 0, camOk = 0, camSum = 0, camMax = 0;
       const cam = { frames: 0, compensated: 0, meanMag: 0, maxMag: 0 };
+      // #36: per-stage timing, measured on the device that runs it. "The page looks frozen"
+      // becomes a number instead of an impression, and the number is saved with the track.
+      const perf = { frames: 0, seek: 0, gray: 0, motion: 0, track: 0, frame: 0, maxFrame: 0 };
       for (let i = 0; i < total; i++) {
         if (cancelRun) break;
         const t = from + i * dt;
         if (t > to) break;
+        const f0 = performance.now();
         if (i > 0) {
           await seek(videoEl, t);
           ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
         }
+        const tSeek = performance.now();
         const img = grabGray();
+        const tGray = performance.now();
         let mv = null;
         if (prevRGBA) {
-          mv = estimateMotion(prevRGBA, { data: img.rgba, width: img.width, height: img.height }, { maxShift: 48 });
+          mv = estimateMotion(prevRGBA, img, { maxShift: 48 });
           cam.frames++;
           if (mv.ok) { accX += mv.dx; accY += mv.dy; camOk++; camSum += mv.magnitude; camMax = Math.max(camMax, mv.magnitude); }
         }
-        prevRGBA = { data: img.rgba, width: img.width, height: img.height };
+        prevRGBA = img;
+        const tMotion = performance.now();
         const res = tracker.step(img, t, mv && mv.ok ? { offsetX: mv.dx, offsetY: mv.dy } : {});
         const pos = {};
         for (const r of res) {
@@ -1157,17 +1166,27 @@ export const video = {
         let ball = null;
         if (ballTr) { const p = applyH(H, { x: ballTr.x - accX, y: ballTr.y - accY }); if (p) ball = [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100, Math.round(ballTr.conf * 100) / 100]; }
         frames.push({ t: Math.round(t * 100) / 100, pos, ball });
-        if (i % 5 === 0) {
-          $('#prog', root).style.width = Math.round((i / total) * 100) + '%';
-          $('#progTxt', root).textContent = `${i} / ${total}`;
-          await new Promise(r => setTimeout(r, 0));
-        }
+        // #36: hand the frame back to the browser after EVERY frame. Yielding every fifth
+        // frame let up to five frames of work run without a break, and on a phone that is a
+        // screen that does not answer until it is done.
+        const f1 = performance.now();
+        perf.frames++;
+        perf.seek += tSeek - f0;
+        perf.gray += tGray - tSeek;
+        perf.motion += tMotion - tGray;
+        perf.track += f1 - tMotion;
+        perf.frame += f1 - f0;
+        perf.maxFrame = Math.max(perf.maxFrame, f1 - f0);
+        $('#prog', root).style.width = Math.round(((i + 1) / total) * 100) + '%';
+        $('#progTxt', root).textContent = `${i + 1} / ${total} · ${Math.round(perf.frame / perf.frames)} مللي/إطار`;
+        await new Promise(r => setTimeout(r, 0));
       }
       running = false;
       $('#runTrack', root).disabled = false;
       $('#stopTrack', root).style.display = 'none';
       $('#prog', root).style.width = '100%';
-      $('#progTxt', root).textContent = `${frames.length} إطار`;
+      const perFrame = perf.frames ? perf.frame / perf.frames : 0;
+      $('#progTxt', root).textContent = `${frames.length} إطار · ${Math.round(perFrame)} مللي/إطار`;
 
       cam.compensated = camOk;
       cam.meanMag = camOk ? Math.round((camSum / camOk) * 10) / 10 : 0;
@@ -1183,6 +1202,7 @@ export const video = {
       await db.put('tracks', {
         matchId: state.matchId, fps, players, frames,
         canvas: { w: canvasEl.width, h: canvasEl.height }, cam,
+        perf: { frames: perf.frames, seek: Math.round(perf.seek), gray: Math.round(perf.gray), motion: Math.round(perf.motion), track: Math.round(perf.track), total: Math.round(perf.frame), maxFrame: Math.round(perf.maxFrame) },
         calibRms: state.calib.rms, createdAt: new Date().toISOString(),
       });
       // auto-link squad players that were assigned
