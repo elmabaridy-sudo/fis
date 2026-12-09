@@ -283,7 +283,7 @@ export const tactical = {
       <div class="between"><h2>التحليل التكتيكي</h2><span class="muted small">${state.track.frames.length} إطار متتبع</span></div>
 
       <div class="grid g4" style="margin-top:10px">
-        ${kpi('التشكيل التقديري', f?.ok ? f.shape : '—', f?.ok ? (f.note ?? '') : (f?.reason ?? ''))}
+        ${kpi('التشكيل التقديري', f?.ok ? f.shape : '—', f?.ok ? `${f.players ?? state.track.players.length} لاعب متتبع · ${f.note ?? ''}` : (f?.reason ?? ''))}
         ${kpi('عرض الفريق', shape ? fmt(shape.width) + ' م' : '—')}
         ${kpi('عمق الفريق', shape ? fmt(shape.depth) + ' م' : '—')}
         ${kpi('التراص', shape ? fmt(shape.compactness) + ' م' : '—')}
@@ -364,12 +364,29 @@ export const tactical = {
       const m = pitchMapper(cv.width, cv.height, dims());
       const ap = state.averagePositions ?? {};
       const teamIds = trackPlayers().filter(p => p.team === 'A').map(p => p.id);
+      const roster = trackPlayers();
       for (const [id, a] of Object.entries(ap)) {
         if (!teamIds.includes(id)) continue;
-        c.beginPath(); c.arc(m.X(a.x), m.Y(a.y), 12, 0, Math.PI * 2);
+        const px = m.X(a.x), py = m.Y(a.y);
+        c.beginPath(); c.arc(px, py, 12, 0, Math.PI * 2);
         c.fillStyle = 'rgba(57,217,138,.85)'; c.fill();
-        c.fillStyle = '#04120b'; c.font = 'bold 10px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-        c.fillText(trackPlayers().find(p => p.id === id)?.label ?? '', m.X(a.x), m.Y(a.y));
+        // The number sits inside the disc in white with a dark ring, so it reads
+        // on green; the name is moved outside on its own dark plate and can never
+        // cross the disc again.
+        const idx = roster.findIndex(p => p.id === id);
+        const num = String(idx >= 0 ? idx + 1 : '');
+        c.font = 'bold 13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.lineWidth = 3; c.strokeStyle = 'rgba(4,18,11,.9)';
+        c.strokeText(num, px, py);
+        c.fillStyle = '#ffffff'; c.fillText(num, px, py);
+        const label = roster.find(p => p.id === id)?.label ?? id;
+        c.font = 'bold 11px sans-serif'; c.textAlign = 'left';
+        const tw = c.measureText(label).width;
+        const lx = px + 16, ly = py - 20;
+        c.fillStyle = 'rgba(7,12,20,.85)';
+        c.fillRect(lx - 3, ly - 9, tw + 6, 16);
+        c.fillStyle = '#cfe3ff';
+        c.fillText(label, lx, ly);
       }
       const fg = formationGeometry(state.formation, ap);
       if (fg.ok) {
@@ -391,25 +408,51 @@ export const tactical = {
     if (ch && state.shape?.series?.length) {
       const c = ch.getContext('2d');
       const s = state.shape.series;
-      const w = ch.width, h = ch.height, pad = 28;
-      const maxY = Math.max(...s.map(p => Math.max(p.width, p.depth))) * 1.15 || 60;
-      const X = i => pad + (i / Math.max(1, s.length - 1)) * (w - pad - 8);
-      const Y = v => h - pad - (v / maxY) * (h - pad * 2);
+      const w = ch.width, h = ch.height;
+      const L = 52, R = 12, T = 16, B = 34;
+      const vals = s.flatMap(p => [p.width, p.depth]).filter(Number.isFinite);
+      const lo0 = Math.min(...vals), hi0 = Math.max(...vals);
+      const niceStep = (raw) => {
+        const p = Math.pow(10, Math.floor(Math.log10(Math.max(1e-6, raw))));
+        const n = raw / p;
+        return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
+      };
+      // #17 fix: the vertical scale comes from the data range, not from zero, so
+      // a 2 m change is visible; the axis is labelled in metres with gridlines.
+      const step = niceStep(Math.max(1, hi0 - lo0) / 4);
+      const lo = Math.floor((lo0 - step * 0.4) / step) * step;
+      const hi = Math.ceil((hi0 + step * 0.4) / step) * step;
+      const X = i => L + (i / Math.max(1, s.length - 1)) * (w - L - R);
+      const Y = v => h - B - ((v - lo) / (hi - lo)) * (h - T - B);
       const paint = (k) => {
         const vis = visiblePrefix(s, k);
         c.clearRect(0, 0, w, h);
-        c.strokeStyle = '#22314a'; c.beginPath(); c.moveTo(pad, h - pad); c.lineTo(w - 8, h - pad); c.stroke();
+        c.textAlign = 'right'; c.textBaseline = 'middle';
+        for (let v = lo; v <= hi + 1e-9; v += step) {
+          const y = Y(v);
+          c.strokeStyle = 'rgba(34,49,74,.85)'; c.lineWidth = 1;
+          c.beginPath(); c.moveTo(L, y); c.lineTo(w - R, y); c.stroke();
+          c.fillStyle = '#8fa3bf'; c.font = '11px sans-serif';
+          c.fillText(fmt(v, step < 1 ? 1 : 0), L - 8, y);
+        }
+        c.strokeStyle = '#22314a'; c.lineWidth = 1;
+        c.beginPath(); c.moveTo(L, T); c.lineTo(L, h - B); c.lineTo(w - R, h - B); c.stroke();
+        c.fillStyle = '#8fa3bf'; c.font = '11px sans-serif'; c.textAlign = 'left';
+        c.fillText('متر', 6, T - 4);
+        c.textAlign = 'center'; c.textBaseline = 'top';
+        for (let q = 0; q <= 4; q++) {
+          const i = Math.round((q / 4) * (s.length - 1));
+          const t = s[i]?.t;
+          c.fillText(t == null ? String(i + 1) : `${fmt(t, 0)}ث`, X(i), h - B + 7);
+        }
         for (const [key, color] of [['width', '#39d98a'], ['depth', '#4aa8ff']]) {
           c.beginPath(); c.strokeStyle = color; c.lineWidth = 2;
           vis.forEach((p, i) => i ? c.lineTo(X(i), Y(p[key])) : c.moveTo(X(i), Y(p[key])));
           c.stroke();
         }
-        c.fillStyle = '#8fa3bf'; c.font = '11px sans-serif'; c.textAlign = 'right';
-        c.fillText('متر', pad - 4, 14);
-        c.fillText(fmt(maxY, 0), pad - 4, 26);
         if (k < 1) {
-          c.fillStyle = '#f0b429'; c.textAlign = 'left';
-          c.fillText(`بيرسم… ${Math.round(k * 100)}%`, pad + 8, 14);
+          c.fillStyle = '#f0b429'; c.textAlign = 'left'; c.textBaseline = 'top';
+          c.fillText(`بيرسم… ${Math.round(k * 100)}%`, L + 8, T);
         }
       };
       // #37: the chart draws itself along the clip instead of appearing as a
