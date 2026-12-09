@@ -2432,6 +2432,34 @@ import * as PIPE from '../js/pipeline.js';
   }
 }
 
+/* ---------- the primary input answers on every mode change (#46) ---------- */
+{
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../js/views-video.js', import.meta.url), 'utf8');
+  const h = src.indexOf("videoEl?.addEventListener('pointerdown'");
+  const hEnd = src.indexOf('});', src.indexOf('pickAndTrack(pt.x, pt.y)', h));
+  ok('the video tap handler is found in the source', h > -1 && hEnd > h, `${h}..${hEnd}`);
+  const body = src.slice(h, hEnd);
+  const rets = [...body.matchAll(/return;/g)].map(m => m.index);
+  ok('the video tap handler guards more than one way to fail', rets.length >= 2, `${rets.length} returns`);
+  ok('no guard in the video tap handler returns without telling the analyst',
+    rets.every(i => body.slice(Math.max(0, i - 170), i).includes('ptStatus')),
+    rets.map(i => body.slice(Math.max(0, i - 30), i).replace(/\s+/g, ' ').trim()).join(' | '));
+  // The run's live flag is set once and must be cleared whatever happens, or every
+  // later tap on the video is swallowed by a silent guard.
+  const runAt = src.indexOf('ptRun = { stop: false };');
+  ok('the run sets a live flag', runAt > -1);
+  const tail = src.slice(runAt, runAt + 9000);
+  ok('the live flag is cleared in a finally, so an error cannot leave the screen deaf',
+    /finally\s*\{[^}]*ptRun = null/.test(tail));
+  ok('the per-frame seek is bounded, so a hung seek cannot freeze the run',
+    src.includes('Promise.race([seek(videoEl, t)'),
+    src.includes('Promise.race([seek(videoEl, t)') ? 'frameRGBA awaits a raced seek' : 'unbounded await seek in frameRGBA');
+  const ps = src.indexOf('const ptStatus = (msg, kind)');
+  ok('a repeated message still blinks instead of standing still',
+    ps > -1 && src.slice(ps, ps + 900).includes('requestAnimationFrame'));
+}
+
 /* ---------- summary ---------- */
 // `--all` prints every assertion with the number it measured, so a claim in the
 // status table can point at the exact line that produced it.
