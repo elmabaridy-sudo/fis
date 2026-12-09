@@ -807,7 +807,11 @@ export const video = {
           trail.push([box.x + box.w / 2, box.y + box.h / 2]);
           drawBox(box, thisUnsure ? 'unsure' : 'ok');
         } else {
-          lost++; if (firstLost == null) firstLost = i; lostRun++; vel = { x: 0, y: 0 };
+          lost++; if (firstLost == null) firstLost = i; lostRun++;
+          // Keep the direction he was running: the re-find needs it to tell him
+          // from a team-mate in the same kit who is nearer but behind him.
+          const velBefore = { ...vel };
+          vel = { x: 0, y: 0 };
           // He is gone from the window around where he was. Before calling the
           // identity lost, look for the same shirt anywhere in the frame: the
           // gate (density + depth) decides, and the frames right after a
@@ -820,12 +824,15 @@ export const video = {
             // allowance stops growing after a few frames: a long absence is not
             // a licence to reach a team-mate in the same kit across the frame.
             maxTravel: Math.max(box.w, box.h) * 1.2 * Math.max(1, Math.min(3, lostRun)),
+            vel: velBefore,
+            travelFrames: Math.max(1, Math.min(3, lostRun)),
           });
           if (back) {
             pendingRefind = 3;
             const nb = { x: Math.round(back.cx - box.w / 2), y: Math.round(back.cy - box.h / 2), w: box.w, h: box.h };
             box = nb; prevExt = { h: back.h, n: back.n };
-            lostRun = 0; sinceGap = 3; lastWasLost = false; unsure++;
+            lostRun = 0; sinceGap = back.suspect ? 6 : 3; lastWasLost = false; unsure++;
+            if (back.suspect) ptStatus('اشتباه تبديل هوية: اللاعب اللي اتلقى ورا اتجاه الجري — الإطارات الجاية متأشرة كغير مؤكدة.', 'bad');
             steps.push({ x: box.x, y: box.y, w: box.w, h: box.h, lost: false, unsure: true, shift });
             trail.push([box.x + box.w / 2, box.y + box.h / 2]);
             drawBox(box, 'unsure');
