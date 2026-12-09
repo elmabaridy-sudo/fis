@@ -50,6 +50,22 @@ export function inPitch(x, y, dims = DEFAULT_DIMS, tol = 1.5) {
   return x >= -tol && x <= dims.length + tol && y >= -tol && y <= dims.width + tol;
 }
 
+// How much of a track ends up off the pitch. A four-point calibration passes through
+// its own points, so its residual is always zero and cannot fail; this can. If the
+// tapped corners are wrong, the players project outside the lines and the number says so.
+export function trackPitchShare(track, dims = DEFAULT_DIMS, tol = 1.5) {
+  let total = 0, inside = 0;
+  for (const f of track?.frames ?? []) {
+    for (const p of Object.values(f.pos ?? {})) {
+      if (!Array.isArray(p) || p.length < 2 || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+      total++;
+      if (inPitch(p[0], p[1], dims, tol)) inside++;
+    }
+  }
+  const outside = total - inside;
+  return { total, inside, outside, shareOutside: total ? Math.round((outside / total) * 100) : null };
+}
+
 // Draw a standard pitch into a canvas 2D context.
 // opts: {flip:boolean (attack right->left), line, grass, showGrid, gridCell}
 export function drawPitch(ctx, w, h, dims = DEFAULT_DIMS, opts = {}) {
