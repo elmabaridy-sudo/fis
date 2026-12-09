@@ -3,7 +3,7 @@
 
 import * as db from './db.js';
 import { computePhysical, possessionTimeline, possessionShare } from './core/metrics.js';
-import { shapeSeries, shapeSummary, averagePositions, estimateFormation, pressingMetrics, passingNetwork, superiority } from './core/tactical.js';
+import { shapeSeries, shapeSummary, defensiveLine, averagePositions, estimateFormation, pressingMetrics, passingNetwork, superiority } from './core/tactical.js';
 import { buildHeatmap, occupancyStats, spatialEntropy } from './core/heatmap.js';
 import { summarise } from './events.js';
 import { phaseReport } from './core/phases.js';
@@ -93,6 +93,7 @@ export function recompute() {
   if (teamIds.length >= 3) {
     const series = shapeSeries(state.track, teamIds, dims);
     state.shape = { ...shapeSummary(series, dims), team: 'A' };
+    if (state.shape) state.shape.line = defensiveLine(series);
   }
   if (otherIds.length >= 3) {
     const series = shapeSeries(state.track, otherIds, dims);
