@@ -7,6 +7,7 @@
 // phone. It reports a score, and it says so when the estimate is not trustworthy
 // instead of returning a number that looks fine.
 
+// unused — kept for future integration, see docs/DEAD-CODE-AUDIT.md
 export const CAMMOTION_VERSION = '2026-12-08-c';
 
 export function toGray(img) {
