@@ -35,6 +35,8 @@ import * as GT from '../js/core/groundtruth.js';
 import * as LOAD from '../js/core/load.js';
 import * as OV from '../js/core/overlay.js';
 import * as HL from '../js/core/highlights.js';
+import * as CP from '../js/core/composite.js';
+import * as TM from '../js/core/trackmerge.js';
 
 /* ---------- 1. math ---------- */
 {
@@ -1606,6 +1608,64 @@ import * as HL from '../js/core/highlights.js';
 
   const outside = HL.clipWindows([ev(90)], { duration: 60 });
   ok('an event past the end of the video is not exported', outside.ok === false, outside.reason);
+}
+
+/* ---------- analytic video: header + captions ---------- */
+{
+  const calls = [];
+  const ctx = {
+    fillStyle: '', font: '', textAlign: '', textBaseline: '',
+    fillRect: (...a) => calls.push(['rect', ...a]),
+    fillText: (...a) => calls.push(['text', ...a]),
+  };
+  const band = CP.drawHeader(ctx, 960, ['مباراة الأهلي والزمالك', '   ', '١٢ حدث · 01:30 فيديو']);
+  const texts = calls.filter(c => c[0] === 'text');
+  ok('header writes only the real lines and skips the blanks', texts.length === 2, `${texts.length} lines`);
+  ok('header band has a height in pixels', band > 0 && calls[0][0] === 'rect', `band ${band}px`);
+
+  calls.length = 0;
+  const none = CP.drawHeader(ctx, 960, ['', '  ']);
+  ok('an empty header leaves the frame untouched', none === 0 && calls.length === 0, `${none}`);
+
+  const caps = [{ t0: 8, t1: 12, text: 'تسديدة · 00:10' }, { t0: 20, t1: 24, text: 'خطأ · 00:22' }];
+  ok('the caption for a moment is the event around it', CP.captionAt(caps, 9)?.text.startsWith('تسديدة'), CP.captionAt(caps, 9)?.text);
+  ok('between events there is no caption', CP.captionAt(caps, 15) === null);
+  ok('a caption ends exactly at its end time', CP.captionAt(caps, 12) === null && CP.captionAt(caps, 11.9) !== null);
+
+  calls.length = 0;
+  const drew = CP.drawCaption(ctx, 960, 540, ' خطأ · 00:22 ');
+  ok('the caption strip is drawn at the bottom of the frame',
+    drew && calls.some(c => c[0] === 'rect' && c[2] === 540 - Math.max(28, Math.round(540 * 0.11))),
+    JSON.stringify(calls[0]));
+  ok('an empty caption draws nothing', CP.drawCaption(ctx, 960, 540, '  ') === false);
+}
+
+/* ---------- one tracking run merged into the match track ---------- */
+{
+  const Hd = M.homographyDLT(
+    [{ x: 0, y: 0 }, { x: 1050, y: 0 }, { x: 1050, y: 680 }, { x: 0, y: 680 }],
+    [{ x: 0, y: 0 }, { x: 105, y: 0 }, { x: 105, y: 68 }, { x: 0, y: 68 }]);
+  const H = Hd.H;
+  const steps = [
+    { x: 100, y: 100, w: 20, h: 40, lost: false, unsure: false },
+    { x: 110, y: 100, w: 20, h: 40, lost: true },
+    { x: 120, y: 100, w: 20, h: 40, lost: false, unsure: true },
+  ];
+  const r = TM.mergeRun([], steps, { t0: 0, fps: 10, H, pid: 'trk1' });
+  ok('the run is written into the track', r.ok && r.frames.length === 2 && r.added === 2, `frames ${r.frames.length} added ${r.added}`);
+  near('a tracked box centre lands on the right pitch x', r.frames[0].pos.trk1[0], 11, 0.4, ' m');
+  near('a tracked box centre lands on the right pitch y', r.frames[0].pos.trk1[1], 12, 0.4, ' m');
+  ok('a lost frame is skipped instead of being invented', r.skipped === 1 && r.frames.length === 2, `skipped ${r.skipped}`);
+  ok('an unsure frame is kept at lower confidence', r.frames[1].pos.trk1[2] === 0.5, `${r.frames[1].pos.trk1[2]}`);
+
+  const r2 = TM.mergeRun(r.frames, [{ x: 300, y: 200, w: 20, h: 40, lost: false }], { t0: 0, fps: 10, H, pid: 'trk2' });
+  ok('a second run joins the same frames instead of duplicating them', r2.frames.length === 2, `frames ${r2.frames.length}`);
+  ok('both players sit in the same frame', !!r2.frames[0].pos.trk1 && !!r2.frames[0].pos.trk2, JSON.stringify(Object.keys(r2.frames[0].pos)));
+
+  const noCal = TM.mergeRun([], steps, { t0: 0, fps: 10, H: null, pid: 'trk1' });
+  ok('without calibration the run is refused, not stored in the wrong place', noCal.ok === false && /معايرة/.test(noCal.reason), noCal.reason);
+  const allLost = TM.mergeRun([], [{ x: 1, y: 1, w: 2, h: 2, lost: true }], { t0: 0, fps: 10, H, pid: 'trk1' });
+  ok('a run where every frame was lost adds nothing', allLost.ok === false, allLost.reason);
 }
 
 /* ---------- summary ---------- */
