@@ -988,6 +988,25 @@ export const video = {
             canvas: { w: ov?.width ?? f0.w, h: ov?.height ?? f0.h },
             fps,
           };
+          // #56: the manual run used to live in memory only, so a reload threw away the
+          // analyst's work. It is saved now, under its own key and marked `kind: 'manual'`,
+          // so it never overwrites the detector's track for the same match.
+          try {
+            const canvasW = ov?.width ?? f0.w, canvasH = ov?.height ?? f0.h;
+            await db.put('tracks', {
+              id: `track:manual:${state.matchId}:${canvasW}`,
+              kind: 'manual',
+              matchId: state.matchId,
+              fps,
+              players: [...(state.track?.players ?? []).filter(p => p.id !== pid), merged.player],
+              frames: merged.frames,
+              canvas: { w: canvasW, h: canvasH },
+              cam: { frames: 0, compensated: 0, meanMag: 0, maxMag: 0 },
+              calibRms: state.calib?.rms ?? null,
+              createdAt: new Date().toISOString(),
+            });
+            state.trackKinds = ['manual'];
+          } catch (err) { ptStatus('التتبع اتحسب بس الحفظ فشل: ' + (err?.message || err), 'bad'); }
           await recompute();
           ptLastPid = pid;
         }
