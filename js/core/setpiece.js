@@ -16,11 +16,14 @@ function sd(a) {
   return Math.sqrt(a.reduce((s, v) => s + (v - m) * (v - m), 0) / a.length);
 }
 
-function pointsOf(frame, team) {
+function pointsOf(frame, team, teams) {
   const out = [];
   for (const [id, p] of Object.entries(frame?.pos ?? {})) {
     if (!p || !(p[2] >= 0.3)) continue;
-    if (team && frame.team?.[id] !== team) continue;
+    // The track keeps each player's team in track.players, not in every frame;
+    // both are accepted so the caller never has to copy teams into frames.
+    const t = frame.team?.[id] ?? teams?.[id];
+    if (team && t !== team) continue;
     if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
     out.push({ id, x: p[0], y: p[1] });
   }
@@ -41,7 +44,7 @@ export function setPieceShape(frame, opts = {}) {
   const secondDepth = opts.secondDepth ?? 35;
   const minPlayers = opts.minPlayers ?? 4;
 
-  const pts = pointsOf(frame, team);
+  const pts = pointsOf(frame, team, opts.teams);
   if (pts.length < minPlayers) {
     return {
       ok: false, team, players: pts.length,
