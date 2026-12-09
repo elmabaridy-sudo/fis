@@ -223,7 +223,8 @@ export const physical = {
     if (!state.calib) return empty('المعايرة مطلوبة لحساب المسافات. اعاير الملعب أولًا.', '<button class="btn" data-go="video">المعايرة</button>');
     const prof = await db.getProfile();
     const pp = state.physical?.perPlayer ?? {};
-    const rows = Object.entries(pp).map(([tid, v]) => ({ tid, v, name: nameOf(tid) }))
+    const plMeta = id => (state.track?.players ?? []).find(p => p.id === id) ?? null;
+    const rows = Object.entries(pp).map(([tid, v]) => ({ tid, v, name: nameOf(tid), meta: plMeta(tid) }))
       .filter(r => r.v.distance > 0).sort((a, b) => b.v.distance - a.v.distance);
     if (!rows.length) return empty('لم يُحسب أي مسافة — تحقق من التتبع والمعايرة.');
     const maxD = Math.max(...rows.map(r => r.v.distance));
@@ -237,17 +238,19 @@ export const physical = {
         ${kpi('متوسط الانطلاقات', fmt(team.sprints))}
         ${kpi('جري عالي السرعة', fmt(team.hsrDistance) + ' م')}
         ${kpi('هامش الخطأ', '±' + team.margin + '%')}
+        ${kpi('مش محسوب', fmt(team.lostSeconds ?? 0, 1) + ' ث تتبع مفقود')}
       </div>` : ''}
       <div class="card" style="margin-top:12px">
         <h3>ترتيب اللاعبين</h3>
         <div class="table-wrap"><table>
-          <thead><tr><th>اللاعب</th><th>المسافة</th><th></th><th>جري عالي</th><th>انطلاقات</th><th>أقصى سرعة</th><th>تغطية</th><th>الثقة</th></tr></thead>
+          <thead><tr><th>اللاعب</th><th>المسافة</th><th></th><th>جري عالي</th><th>انطلاقات</th><th>أقصى سرعة</th><th>ثقة التتبع</th><th>مش محسوب</th><th>الثقة</th></tr></thead>
           <tbody>${rows.map(r => `<tr>
             <td>${r.name}</td><td class="mono">${km(r.v.distance)} كم</td>
             <td style="width:120px">${bar(r.v.distance, maxD)}</td>
             <td class="mono">${fmt(r.v.hsrDistance)} م</td><td class="mono">${r.v.sprints}</td>
             <td class="mono">${fmt(r.v.maxSpeed)} كم/س</td>
-            <td class="mono">${Math.round(r.v.coverage * 100)}%</td>
+            <td class="mono">${(() => { const seen = r.meta?.seen, lost = r.meta?.lost; if (seen == null || !(seen + lost)) return Math.round(r.v.coverage * 100) + '%'; return Math.round(100 * seen / (seen + lost)) + '%'; })()}</td>
+            <td class="mono">${fmt(r.v.lostSeconds ?? 0, 1)} ث</td>
             <td>${confBadge(r.v.marginPct)}</td></tr>`).join('')}</tbody></table></div>
       </div>
 
