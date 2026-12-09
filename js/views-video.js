@@ -13,6 +13,8 @@ import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
 import { centreLine, ribbonSegments } from './core/overlay.js';
 import { clipWindows } from './core/highlights.js';
+import { mergeRun } from './core/trackmerge.js';
+import { headerLines } from './core/composite.js';
 import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire, shirtBlobs, mergeBlobs, restoreBeforeMerge, keyCoverage, arrowHeads, pathStats } from './core/playertrack.js';
 import { createRun, stepRun, finishRun } from './core/trackrun.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
@@ -855,6 +857,25 @@ export const video = {
       const ps = pathStats(steps);
       const pathTxt = ps.ratio == null ? ''
         : ` · المسار ${ps.ratio}× إزاحته` + (ps.ratio > 2.5 ? ' — مسار غير موثوق' : '');
+      // Write the run into the match track first, so the tactical screens and
+      // the centre line below work from this run and not from an older one.
+      let merged = null;
+      if (H && steps?.length) {
+        const pid = 'trk' + ((state.track?.players?.length ?? 0) + 1);
+        merged = mergeRun(state.track?.frames ?? [], steps, {
+          t0, fps, H, pid, team: 'A', label: `تتبع ${(state.track?.players?.length ?? 0) + 1}`,
+        });
+        if (merged.ok) {
+          state.track = {
+            ...(state.track ?? {}),
+            players: [...(state.track?.players ?? []), merged.player],
+            frames: merged.frames,
+            canvas: { w: ov?.width ?? f0.w, h: ov?.height ?? f0.h },
+            fps,
+          };
+          await recompute();
+        }
+      }
       // #35: the team's centre line over the clip, drawn on the video itself.
       const cl = centreLine(state.shape?.series ?? []);
       let ribbonTxt = '';
@@ -877,7 +898,8 @@ export const video = {
             oc.stroke();
           }
           oc.restore();
-          ribbonTxt = ` · خط التمركز اترسم على الفيديو من ${cl.n} إطار (اتحرك ${cl.spread} م على العمق)`;
+          ribbonTxt = ` · خط التمركز اترسم على الفيديو من ${cl.n} إطار (اتحرك ${cl.spread} م على العمق)`
+            + (merged?.ok ? ` · اتضاف للتتبع ${merged.added} إطار` : '');
         } else ribbonTxt = ` · خط التمركز: ${rb.reason}`;
       } else if (!cl.ok) ribbonTxt = ` · ${cl.reason}`;
       ptStatus(`اتتبع ${(conf / fps).toFixed(1)} ثانية · واثق ${conf} إطار · ضاع ${lost} إطار`
@@ -1238,6 +1260,7 @@ export const events = {
         <div class="row" style="margin-top:10px">
           <button class="btn small ghost" id="derive">استخراج مرشحين من التتبع</button>
           <button class="btn small ghost" id="autoClips">مقاطع تلقائية من الأحداث</button>
+          <button class="btn small ghost" id="analyticVideo">فيديو تحليلي بالتعليقات</button>
           <span class="muted small">المرشحون لا يُحتسبون في الأرقام قبل تأكيدك.</span>
         </div>
       </div>
@@ -1367,6 +1390,51 @@ export const events = {
       await db.del('events', b.dataset.del); await reload();
     }));
     $$('[data-seek]', root).forEach(b => b.addEventListener('click', () => { if (v) { v.currentTime = Number(b.dataset.seek); v.play(); } }));
+
+    $('#analyticVideo', root)?.addEventListener('click', async () => {
+      const dur = Number.isFinite(v?.duration) ? v.duration : 0;
+      if (!(dur > 0)) { toast('مدة الفيديو مش معروفة — لازم الفيديو محمّل.', 'warn', 6000); return; }
+      if (!clipSupported()) { toast('المتصفح ده مش بيدعم تسجيل الفيديو', 'err', 6000); return; }
+      const evs = state.events.filter(e => e.status !== 'rejected' && Number.isFinite(e.t));
+      const head = headerLines([matchTitle(state.match), `${evs.length} حدث · ${timeFmt(dur)} فيديو`]);
+      const caps = evs.map(e => ({
+        t0: Math.max(0, e.t - 1.5), t1: Math.min(dur, e.t + 3),
+        text: `${EVENT_TYPES[e.type]?.name ?? e.type} · ${timeFmt(e.t)}${e.team === 'B' ? ' · الخصم' : ''}`,
+      }));
+      const m = modal({
+        title: 'فيديو تحليلي بالتعليقات',
+        body: `<p class="small">الفيديو اللي هيطلع فيه شريط عنوان فوق (${head.join(' · ')}) وتعليق تحت عند كل حدث (${caps.length} تعليق).</p>
+          <label class="field">من (ث)<input id="avFrom" type="number" min="0" step="1" value="0"></label>
+          <label class="field">إلى (ث)<input id="avTo" type="number" min="1" step="1" value="${Math.round(Math.min(dur, 90))}"></label>
+          <p class="muted small" style="margin-top:8px">التسجيل بياخد وقت المقطع نفسه تقريبًا، وفيديو فقط من غير صوت.</p>
+          <p class="small" id="avState">جاهز.</p>`,
+        actions: [{
+          label: 'ابدأ التسجيل', kind: '',
+          onClick: async () => {
+            if (!(await allow('reports.export', 'تصدير فيديو تحليلي'))) return false;
+            const from = Math.max(0, Number($('#avFrom', m.box).value) || 0);
+            const to = Math.min(dur, Number($('#avTo', m.box).value) || Math.min(dur, 90));
+            if (!(to > from)) { toast('النطاق مش صحيح', 'err'); return false; }
+            const st = $('#avState', m.box);
+            st.textContent = 'جارٍ التسجيل…';
+            try {
+              const r = await exportClip({
+                video: v, from, to, header: head, captions: caps,
+                onProgress: p => { st.textContent = `جارٍ التسجيل… ${timeFmt(p.t)} / ${timeFmt(p.total)}`; },
+              });
+              download(`fis-analytic-${timeFmt(from).replace(':', 'm')}-${timeFmt(to).replace(':', 'm')}.webm`, r.blob, r.mime);
+              await db.audit('محلل', 'فيديو تحليلي', `${from}→${to} ث · ${r.captions} تعليق`);
+              toast(`اتصدّر الفيديو التحليلي (${r.seconds} ث · ${r.captions} تعليق)`, 'ok', 5000);
+              return true;
+            } catch (err) {
+              st.textContent = 'فشل: ' + err.message;
+              toast(err.message, 'err', 7000);
+              return false;
+            }
+          },
+        }],
+      });
+    });
 
     $('#autoClips', root)?.addEventListener('click', async () => {
       const dur = Number.isFinite(v?.duration) ? v.duration : 0;
