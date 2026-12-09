@@ -59,6 +59,20 @@ export function textWidth(ctx, text, fontPx) {
   return String(text ?? '').length * fontPx * 0.55;
 }
 
+// The width of the ink actually drawn, which is what a plate has to wrap: the
+// advance width of an Arabic final letter carries a side bearing the eye does
+// not see, so plates sized from it look lopsided next to a Latin digit.
+export function inkWidth(ctx, text, fontPx, bold = false) {
+  const t = String(text ?? '');
+  if (typeof ctx?.measureText === 'function') {
+    if (typeof ctx.font === 'string') ctx.font = `${bold ? 'bold ' : ''}${Math.round(fontPx)}px sans-serif`;
+    const m = ctx.measureText(t);
+    const l = m?.actualBoundingBoxLeft, r = m?.actualBoundingBoxRight;
+    if (Number.isFinite(l) && Number.isFinite(r) && l + r > 0) return l + r;
+  }
+  return textWidth(ctx, t, fontPx);
+}
+
 // Shorten a line with an ellipsis so it fits inside maxWidth. Returns
 // {text, truncated, width}. A line that already fits comes back untouched.
 export function fitText(ctx, text, maxWidth, fontPx) {
@@ -113,19 +127,21 @@ function write(ctx, text, x, y, fontPx, colour, align = 'left', bold = false) {
 // height so callers can stack lines without measuring twice.
 function platedLine(ctx, text, w, y, fontPx, colour, opts = {}) {
   const align = opts.align ?? 'left';
-  const padX = Math.round(fontPx * 0.45);
-  const padY = Math.round(fontPx * 0.32);
+  const bold = !!opts.bold;
+  const padX = Math.max(10, Math.round(fontPx * 0.5));
   const maxW = w - safeMargin(w) * 2 - padX * 2;
+  if (typeof ctx.font === 'string') ctx.font = `${bold ? 'bold ' : ''}${Math.round(fontPx)}px sans-serif`;
   const fit = fitText(ctx, text, maxW, fontPx);
   if (!fit.text) return 0;
-  const boxW = Math.min(w - safeMargin(w) * 2, Math.round(fit.width + padX * 2));
+  const ink = inkWidth(ctx, fit.text, fontPx, bold);
+  const boxW = Math.min(w - safeMargin(w) * 2, Math.round(ink + padX * 2));
   const boxH = Math.round(fontPx * 1.5);
   const x = align === 'center' ? Math.round((w - boxW) / 2)
     : align === 'right' ? w - safeMargin(w) - boxW
       : safeMargin(w);
   plate(ctx, x, y, boxW, boxH, opts.alpha ?? PLATE_ALPHA);
   const tx = align === 'center' ? w / 2 : x + padX;
-  write(ctx, fit.text, tx, y + boxH / 2, fontPx, colour, align, !!opts.bold);
+  write(ctx, fit.text, tx, y + boxH / 2, fontPx, colour, align, bold);
   return boxH;
 }
 
