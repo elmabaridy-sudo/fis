@@ -36,6 +36,7 @@ export const EVENT_TYPES = {
   sub: { name: 'تبديل', group: 'other' },
 };
 
+// unused — kept for future integration, see docs/DEAD-CODE-AUDIT.md
 export const SET_PIECES = ['corner', 'free_kick', 'penalty', 'throw_in'];
 
 // Derive candidate events from a track. Returns [{type, t, playerId, team, x, y, conf, source:'derived', evidence}]
@@ -179,6 +180,7 @@ export function summarise(events, dims = { length: 105, width: 68 }) {
 }
 
 // Zone breakdown for a set of events.
+// unused — kept for future integration, see docs/DEAD-CODE-AUDIT.md
 export function zonesOf(events, dims = { length: 105, width: 68 }) {
   const out = { def: 0, mid: 0, att: 0 };
   for (const e of events) if (Number.isFinite(e.x)) out[thirdOf(e.x, dims)]++;
