@@ -13,7 +13,13 @@ export const BANDS = [
 ];
 export const SPRINT_START = 7.0, SPRINT_STOP = 6.5;   // m/s hysteresis
 export const MAX_PLAUSIBLE_SPEED = 12.0;              // m/s - above this it is a tracking glitch
-export const MAX_BRIDGE_GAP = 1.0;                    // s - longer gaps are not bridged
+export const MAX_BRIDGE_GAP = 1.0;                    // s - kept for callers that quote it
+// #53: the bridge used to allow a full second, so a 7-frame hole at 12 fps was bridged by a
+// straight line: the distance across the hole was added and its speed fed maxSpeed and the
+// sprint count. A number built on movement nobody saw, and it looked normal. A gap is now
+// bridged only when a single frame is missing; anything longer is a gap, is counted, and its
+// seconds are reported next to the distance.
+export const BRIDGE_FRAMES = 1.5;                     // frame intervals a gap may span
 
 const r2 = v => Math.round(v * 100) / 100;
 
@@ -54,6 +60,7 @@ export function computePhysical(track, opts = {}) {
     out.team[team] = {
       players: list.length,
       distance: r2(mean(valid.map(p => p.distance)) || 0),
+      lostSeconds: r2(mean(valid.map(p => p.lostSeconds ?? 0)) || 0),
       hsrDistance: r2(mean(valid.map(p => p.hsrDistance)) || 0),
       sprints: r2(mean(valid.map(p => p.sprints)) || 0),
       maxSpeed: r2(percentile(valid.map(p => p.maxSpeed).filter(v => v > 0), 90) || 0),
@@ -73,6 +80,7 @@ function analyseSeries(series, { calibRms, span, dims, halfBreak, track }) {
     distance: 0, distanceByBand: { walk: 0, jog: 0, run: 0, hsr: 0, sprint: 0 },
     hsrDistance: 0, sprintDistance: 0, maxSpeed: 0, avgSpeed: 0,
     sprints: 0, accels: 0, decels: 0, peakAccel: 0, peakDecel: 0, glitches: 0, gaps: 0,
+    lostSeconds: 0,
     halves: null, zones: null, marginPct: 0, confidence: 'low',
     minutes: 0, workRate: 0, topSpeeds: [], speeds: [],
   };
@@ -85,11 +93,15 @@ function analyseSeries(series, { calibRms, span, dims, halfBreak, track }) {
   let accelActive = false, accelT = 0, accelCount = 0, decelActive = false, decelT = 0, decelCount = 0;
   const halves = { first: { distance: 0, hsr: 0, maxSpeed: 0 }, second: { distance: 0, hsr: 0, maxSpeed: 0 } };
 
+  const frameDt = 1 / (track.fps || 12);
+  const maxBridge = BRIDGE_FRAMES * frameDt;
   for (let i = 1; i < series.length; i++) {
     const a = series[i - 1], b = series[i];
     const dt = b.t - a.t;
     if (dt <= 0) continue;
-    if (dt > MAX_BRIDGE_GAP) { res.gaps++; continue; }
+    // #53: a hole longer than a single missing frame is not bridged. Its seconds are added
+    // to lostSeconds so the report can say how much of the player's time was never seen.
+    if (dt > maxBridge) { res.gaps++; res.lostSeconds += dt; continue; }
     const d = Math.hypot(b.x - a.x, b.y - a.y);
     const v = d / dt;
     if (v > MAX_PLAUSIBLE_SPEED) { res.glitches++; continue; }   // reject tracking jump
