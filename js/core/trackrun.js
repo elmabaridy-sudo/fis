@@ -29,7 +29,7 @@ export function createRun({ key, box, refScore, extent, frame0, fps, dur, calibH
       const m = colorMask(frame0.rgba, frame0.w, frame0.h, key);
       return maskGrid(m, frame0.w, frame0.h, box);
     })(),
-    vel: { x: 0, y: 0 }, lostRun: 0, lost: 0, firstLost: null, conf: 0,
+    vel: { x: 0, y: 0 }, lostRun: 0, lost: 0, firstLost: null, conf: 0, lostOnScreen: 0, lostOff: 0,
     mergedHold: false, mergeRewound: false, hist: [], steps: [], trail: [], cons: [], conf4: 0,
     unsure: 0, sinceGap: null, lastWasLost: false, reacq: 0, pendingRefind: null, postMerge: 0,
     prevFrame: { data: frame0.rgba, width: frame0.w, height: frame0.h },
@@ -148,6 +148,12 @@ export function stepRun(st, frame) {
     // ...and the bar for "this is still him" moves with what he actually scores,
     // floored so it cannot drift down to accepting anything.
     if (st.adaptiveRef !== false) st.refScore = Math.max(0.5 * st.refScore0, 0.75 * st.refScore + 0.25 * r.score);
+    // #52: a lost run that ends is a recovery, and on real footage it happens through the
+    // ordinary step (the shirt comes back inside the search window), not through reacquire.
+    // It used to be written as a plain confident frame, so the strip showed red then green
+    // and said nothing about the player coming back. The frame that ends a lost run carries
+    // `reason: 'recover'`; a re-find keeps its own `reason: 'refind'`.
+    const hadLostRun = st.lostRun;
     st.lostRun = 0; st.conf++;
     // A re-find only counts once the player stays found: one lucky frame around
     // a team-mate in the same kit is not the identity coming back.
@@ -163,7 +169,7 @@ export function stepRun(st, frame) {
       const m = medianCentre(st.cons);
       px2 = Math.round(m.x - st.box.w / 2); py2 = Math.round(m.y - st.box.h / 2);
     }
-    st.steps.push({ x: px2, y: py2, w: st.box.w, h: st.box.h, lost: false, unsure: thisUnsure, shift, merged: st.mergedHold, reason: null });
+    st.steps.push({ x: px2, y: py2, w: st.box.w, h: st.box.h, lost: false, unsure: thisUnsure, shift, merged: st.mergedHold, reason: hadLostRun > 0 ? 'recover' : null, gapFrames: hadLostRun });
     st.hist.push({ box: { ...st.box }, vel: { ...st.vel } });
     if (st.hist.length > 12) st.hist.shift();
     st.trail.push([px2 + st.box.w / 2, py2 + st.box.h / 2]);
@@ -180,6 +186,12 @@ export function stepRun(st, frame) {
     // depth) decides, and the frames right after a re-find are marked uncertain
     // because a team-mate swap is possible.
     const mask = colorMask(f.rgba, f.w, f.h, key);
+    // #55: a lost frame is one of two different things, and the report must not merge them.
+    // If a shirt of his kit is somewhere in the frame, he was on screen and the tracker missed
+    // him; if there is none at all, he was out of the picture. Only the first is a tracking miss.
+    const kitArea = Math.max(20, st.refScore * st.box.w * st.box.h * 0.25);
+    const onScreen = shirtBlobs(mask, f.w, f.h).some(b => b.n >= kitArea);
+    if (onScreen) st.lostOnScreen++; else st.lostOff++;
     const back = st.mergedHold ? null : reacquire(mask, f.w, f.h, {
       refScore: st.refScore, prevExtent: st.prevExt,
       last: { x: st.box.x + st.box.w / 2, y: st.box.y + st.box.h / 2 },
@@ -198,12 +210,12 @@ export function stepRun(st, frame) {
       // #49: two candidates close enough that choosing one is a guess. Lost is the only
       // honest answer, and it is a different word from a plain loss.
       st.pendingRefind = null; st.unsure++; st.lastWasLost = true;
-      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold, reason: 'ambiguous' });
+      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold, reason: 'ambiguous', onScreen });
       out.draw = { box: st.box, state: 'lost' };
       out.notice = 'ambiguous';
     } else if (back && back.suspect) {
       st.pendingRefind = null; st.unsure++; st.lastWasLost = true;
-      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold, reason: 'suspect' });
+      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold, reason: 'suspect', onScreen });
       out.draw = { box: st.box, state: 'lost' };
       out.notice = 'suspect';
     } else if (back) {
@@ -217,7 +229,7 @@ export function stepRun(st, frame) {
       out.trail = [st.box.x + st.box.w / 2, st.box.y + st.box.h / 2];
     } else {
       st.pendingRefind = null; st.unsure++; st.lastWasLost = true;
-      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold, reason: r.reason || 'lost' });
+      st.steps.push({ x: st.box.x, y: st.box.y, w: st.box.w, h: st.box.h, lost: true, shift, merged: st.mergedHold, reason: r.reason || 'lost', onScreen });
       out.draw = { box: st.box, state: 'lost' };
     }
   }
@@ -235,6 +247,7 @@ export function progressOf(st) {
 export function finishRun(st) {
   return {
     steps: st.steps, trail: st.trail, conf: st.conf, lost: st.lost, unsure: st.unsure,
+    lostOnScreen: st.lostOnScreen, lostOff: st.lostOff,
     reacq: st.reacq, firstLost: st.firstLost, total: st.total, fps: st.fps,
     box: { ...st.box },
   };
