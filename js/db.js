@@ -114,6 +114,21 @@ async function rawMetaPut(row) {
   return wrap(s.put(row));
 }
 
+const PROFILE_META = 'profile';
+
+// Athlete body data used by the load estimate. Kept in `meta`; not match data,
+// so it does not flag the backup as stale.
+export async function getProfile() {
+  try { return (await get('meta', PROFILE_META)) ?? null; } catch { return null; }
+}
+
+export async function setProfile(patch) {
+  const cur = (await getProfile()) ?? { k: PROFILE_META };
+  const next = { ...cur, ...patch, k: PROFILE_META };
+  await rawMetaPut(next);
+  return next;
+}
+
 export async function backupState() {
   try { return (await get('meta', BACKUP_META)) ?? null; } catch { return null; }
 }
