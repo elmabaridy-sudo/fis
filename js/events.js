@@ -6,7 +6,7 @@
 
 import { inPitch, thirdOf, inBox } from './core/pitch.js';
 import { possessionTimeline } from './core/metrics.js';
-import { classifyPass, detectShots, detectGoals, detectDribbles, detectDefensiveActions, linkChances } from './core/eventeng.js';
+import { classifyPass, detectShots, detectGoals, detectDribbles, detectDefensiveActions, detectDuels, linkChances } from './core/eventeng.js';
 
 export const EVENT_TYPES = {
   pass: { name: 'تمريرة', group: 'off' },
@@ -22,6 +22,7 @@ export const EVENT_TYPES = {
   recovery: { name: 'استعادة الكرة', group: 'def' },
   interception: { name: 'اعتراض', group: 'def' },
   tackle: { name: 'التحام أرضي', group: 'def' },
+  duel: { name: 'التحام مشترك', group: 'def' },
   aerial: { name: 'التحام هوائي', group: 'def' },
   clearance: { name: 'تشتيت', group: 'def' },
   block: { name: 'إعاقة تسديدة', group: 'def' },
@@ -120,6 +121,7 @@ export function deriveEvents(track, dims = { length: 105, width: 68 }, opts = {}
   if (teamPlayers.length) {
     out.push(...detectDribbles(track.frames ?? [], dims, { attackDir, players: teamPlayers }));
     out.push(...detectDefensiveActions(track.frames ?? [], dims, { attackDir, players: teamPlayers }));
+    out.push(...detectDuels(track.frames ?? [], dims, { attackDir, players: teamPlayers }));
   }
 
   // A pass only becomes a key pass when a shot by the same team follows it.
