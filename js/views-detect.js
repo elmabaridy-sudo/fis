@@ -6,6 +6,7 @@ import * as db from './db.js';
 import { state, loadMatch } from './state.js';
 import { $, toast, empty, fmt, timeFmt, bytes, kpi, download, matchTitle } from './ui.js';
 import { drawBoxes, COCO, MODEL_URL } from './core/yolo.js';
+import { arDigits } from './core/labels.js';
 import { runDetection, seekExact, MAX_CLIP_SECONDS, MAX_FRAMES } from './detect.js';
 import { seedsFromDetection, runAutoTrack, saveTrack, deriveAndSaveEvents } from './pipeline.js';
 
@@ -280,21 +281,52 @@ function swatch(rgb) {
   return `<span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${c};border:1px solid rgba(255,255,255,.35);vertical-align:-2px"></span> <span class="mono">${c}</span>`;
 }
 
+// كارت الطقمين والحكم: مقاس للموبايل الأول (محمد بيشتغل من أندرويد ٦.٧ بوصة،
+// مش من لابتوب). خط الكارت لوحده ١٥ بكسل، والسواتش أكبر من النص، وتفاصيل
+// الطريقة مطوية تحت «إزاي بيتحسب؟» عشان الكارت ما يبقاش صفحة شرح.
 export function kitCard(kit) {
   if (!kit) return '';
-  return `<div class="card" style="margin-top:10px">
-  <h3>طقم الفريقين وطقم الحكم</h3>
-  <p class="small" style="margin-top:6px">${kit.teams === 2
-    ? `الفريقان اتفرّقوا بلون الطقم: <b>A</b> ${swatch(kit.palette[0].rgb)} (${kit.palette[0].n} عينة) · <b>B</b> ${swatch(kit.palette[1].rgb)} (${kit.palette[1].n} عينة) — المسافة بين الطقمين ${fmt(kit.separation, 0)}.`
+  const a = arDigits;
+  const hexOf = rgb => hex(rgb);
+  const hasRef = kit.refereeBoxes > 0;
+  const badge = hasRef
+    ? `<span style="display:inline-block;background:#12324a;color:#a9d8ff;border:1px solid #2f6591;border-radius:999px;padding:7px 14px;font-size:15px;font-weight:700">حكم: ${a(kit.refereeBoxes)} صندوق</span>`
+    : `<span style="display:inline-block;background:#16302a;color:#a6ebc4;border:1px solid #2f6a4a;border-radius:999px;padding:7px 14px;font-size:15px;font-weight:700">مفيش حكم متعرَّف عليه</span>`;
+
+  const swatchRow = (c, letter) => `<div style="display:flex;align-items:center;gap:9px">
+      <span style="width:28px;height:28px;border-radius:7px;background:${hexOf(c.rgb)};border:1px solid rgba(255,255,255,.45)"></span>
+      <span style="font-size:17px;font-weight:800">${letter}</span>
+      <span style="font-size:15px;font-family:ui-monospace,monospace;color:#d7e3f3">${hexOf(c.rgb)}</span>
+    </div>`;
+
+  const teams = kit.teams === 2
+    ? `<div style="display:flex;gap:20px;flex-wrap:wrap;margin-top:12px">${swatchRow(kit.palette[0], 'A')}${swatchRow(kit.palette[1], 'B')}</div>
+       <p style="margin:11px 0 0;font-size:15px">المسافة بين الطقمين ${a(kit.separation)}</p>`
     : kit.palette.length
-      ? `طقم واحد بس اتقرأ في المقطع (${swatch(kit.palette[0].rgb)}، ${kit.palette[0].n} عينة) — مفيش لونين مختلفين، فمفيش تصنيف فريقين.`
-      : `مفيش طقم اتقرأ: كل الصناديق كانت صغيرة أو من غير بكسل كفاية.`}</p>
-  <p class="small" style="margin-top:6px">${kit.refereeBoxes
-    ? `الحكم: <b>${kit.refereeBoxes}</b> صندوق في <b>${kit.refereeFrames}</b> من <b>${kit.detFrames}</b> إطار (متوسط ${fmt(kit.avgReferees, 1)} لكل إطار). الحكم مستبعد من متوسط اللاعبين ومن هويات التتبع، وصندوقه أزرق متقطع على الفيديو.`
-    : `مفيش صندوق اتقال عليه «حكم» في المقطع ده. مش معناه إن مفيش حكم: ممكن يكون بره الكادر، أو لابس لون قريب من لون أحد الفريقين.`}</p>
-  ${kit.otherKitBoxes ? `<p class="small muted" style="margin-top:6px">${kit.otherKitBoxes} صندوق بلون مختلف عن الفريقين بس مش غامق (غالبًا حارس) — دول سايبينهم لاعبين لأننا مش متأكدين، وبيتقروا «طقم مختلف» مش «حكم».</p>` : ''}
-  <p class="muted small" style="margin-top:6px">التصنيف من لون الجزء العلوي بس (٢٢٪–٥٥٪ من ارتفاع الصندوق)، ومقاس على ${fmt(kit.ms, 0)} م.ث من زمن الكشف كله. صندوق صغير أو إضاءة غامقة = «لون مش مقروء»، ومفيش تخمين مكانه.</p>
-</div>`;
+      ? `<div style="display:flex;gap:20px;flex-wrap:wrap;margin-top:12px">${swatchRow(kit.palette[0], 'A')}</div>
+         <p style="margin:11px 0 0;font-size:15px">طقم واحد بس — الفرق بين المركزين ${a(kit.separation)} أقل من الحد</p>`
+      : `<p style="margin:11px 0 0;font-size:15px">مفيش طقم اتقرأ في المقطع</p>`;
+
+  const refLine = hasRef
+    ? `<p style="margin:11px 0 0;font-size:15px">في ${a(kit.refereeFrames)} من ${a(kit.detFrames)} إطار · مستبعد من متوسط اللاعبين ومن هويات التتبع</p>`
+    : '';
+
+  return `<div class="card" style="margin-top:10px;direction:rtl">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <h3 style="margin:0;font-size:17px">طقم الفريقين والحكم</h3>${badge}
+    </div>
+    ${teams}
+    ${refLine}
+    <details style="margin-top:12px">
+      <summary style="font-size:15px;color:#a9bdd8;cursor:pointer">إزاي بيتحسب؟</summary>
+      <p style="margin:9px 0 0;font-size:14px;line-height:1.9;color:#bcc9dc">
+        التصنيف من لون الجزء العلوي من الصندوق (٢٢٪–٥٥٪ من ارتفاعه). الحكم = طقم غامق <b>ومحايد</b> (فرق القنوات ≤ ${a(34)}) وبعيد عن لوني الفريقين.
+        صندوق صغير أو إضاءة غامقة = «لون مش مقروء»، ومفيش تخمين مكانه.
+        ${kit.otherKitBoxes ? `${a(kit.otherKitBoxes)} صندوق بلون مختلف بس مش غامق (غالبًا حارس) — محسوبين لاعبين.` : ''}
+        مقاس على ${a(kit.ms)} م.ث من زمن الكشف.
+      </p>
+    </details>
+  </div>`;
 }
 
 function renderResult(root, d) {
