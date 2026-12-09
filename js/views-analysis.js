@@ -436,10 +436,16 @@ export const compare = {
   },
   mount(root) {
     const run = () => {
-      const a = state.players.find(p => p.id === $('#c1', root).value);
-      const b = state.players.find(p => p.id === $('#c2', root).value);
+      // Same family as the heat page: the render can return the "pick a match"
+      // empty state, and mount still runs. Without this the compare page shows a
+      // crash instead of "اختر مباراة أولًا".
+      const els = readAll($, root, ['#c1', '#c2']);
+      if (!els) return;
+      const a = state.players.find(p => p.id === els['#c1'].value);
+      const b = state.players.find(p => p.id === els['#c2'].value);
       if (!a || !b) return;
       if (a.id === b.id) { toast('اختر لاعبين مختلفين', 'warn'); return; }
+      const out = $('#cmpOut', root); if (!out) return;
       const evA = state.events.filter(e => e.playerId === a.id && e.status !== 'rejected');
       const evB = state.events.filter(e => e.playerId === b.id && e.status !== 'rejected');
       const phA = state.physical?.perPlayer?.[a.trackId] ?? null;
@@ -447,7 +453,7 @@ export const compare = {
       const rA = ratePlayer({ events: evA, physical: phA });
       const rB = ratePlayer({ events: evB, physical: phB });
       const row = (label, va, vb) => `<tr><td>${label}</td><td class="mono">${va}</td><td class="mono">${vb}</td></tr>`;
-      $('#cmpOut', root).innerHTML = `
+      out.innerHTML = `
         <div class="card"><div class="table-wrap"><table>
           <thead><tr><th>المؤشر</th><th>${a.name}</th><th>${b.name}</th></tr></thead><tbody>
           ${row('التقييم', rA.ok ? rA.rating + '/10' : '—', rB.ok ? rB.rating + '/10' : '—')}
