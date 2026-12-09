@@ -7,6 +7,10 @@
 // a coaching clip. Detection boxes can be burned into the picture.
 
 import { COCO } from './core/yolo.js';
+import {
+  captionAt, drawHeader, drawCaption,
+  drawTitleCard, drawEndCard, drawLowerThird, drawTracks,
+} from './core/composite.js';
 
 function pickMime() {
   const candidates = [
@@ -22,6 +26,18 @@ function pickMime() {
 
 export function clipSupported() {
   return !!(window.MediaRecorder && HTMLCanvasElement.prototype.captureStream);
+}
+
+// Nearest tracked-players frame to a timestamp, or null when nothing is close
+// enough (a stale set of dots on the wrong moment is worse than none).
+export function nearestTrack(list, t, tol = 0.4) {
+  if (!list?.length) return null;
+  let best = null, bd = Infinity;
+  for (const f of list) {
+    const d = Math.abs(f.t - t);
+    if (d < bd) { bd = d; best = f; }
+  }
+  return bd <= tol ? best : null;
 }
 
 // Nearest detection frame to a timestamp, or null when nothing is close enough.
@@ -45,10 +61,13 @@ function seek(v, t) {
   });
 }
 
-// opts: {video, from, to, detections, burnBoxes, maxWidth, onProgress, shouldStop}
+// opts: {video, from, to, detections, burnBoxes, maxWidth, onProgress, shouldStop,
+//        header, captions}  — header lines and event captions are burned in when given.
 // Resolves to {blob, mime, seconds, frames, fps, width, height}
 export async function exportClip(opts) {
-  const { video, from, to, detections = null, burnBoxes = false, maxWidth = 960, onProgress, shouldStop } = opts;
+  const { video, from, to, detections = null, burnBoxes = false, maxWidth = 960, onProgress, shouldStop,
+    header = null, captions = null, titleCard = null, endCard = null, lowerThird = null,
+    tracks = null, intro = 1.6, outro = 2.2 } = opts;
   if (!clipSupported()) throw new Error('المتصفح ده مش بيدعم تسجيل الكليب (MediaRecorder غير متاح)');
 
   const start = Math.max(0, from);
@@ -89,6 +108,33 @@ export async function exportClip(opts) {
         }
       }
     }
+    // A publish-ready clip opens on a title card and closes on the numbers; the
+    // analysis overlays only run on the action in between.
+    const elapsed = video.currentTime - start;
+    const total = Math.max(0.1, end - start);
+    const inIntro = titleCard && intro > 0 && elapsed < intro;
+    const inOutro = endCard && outro > 0 && elapsed > total - outro;
+    if (inIntro) {
+      drawTitleCard(ctx, w, h, titleCard);
+    } else if (inOutro) {
+      drawEndCard(ctx, w, h, endCard);
+    } else {
+      if (header?.length) drawHeader(ctx, w, header);
+      if (tracks?.length) {
+        const tf = nearestTrack(tracks, video.currentTime);
+        if (tf) {
+          drawTracks(ctx, w, h, {
+            points: (tf.points ?? []).map(p => ({ x: p.x * scale, y: p.y * scale, label: p.label, color: p.color })),
+            trail: (tf.trail ?? []).map(p => ({ x: p.x * scale, y: p.y * scale })),
+          });
+        }
+      }
+      if (lowerThird) drawLowerThird(ctx, w, h, typeof lowerThird === 'function' ? lowerThird(video.currentTime) : lowerThird);
+      if (captions?.length) {
+        const cap = captionAt(captions, video.currentTime);
+        if (cap) drawCaption(ctx, w, h, cap.text);
+      }
+    }
     drawn++;
     onProgress?.({ t: video.currentTime - start, total: end - start });
     if (video.currentTime >= end - 0.02 || video.ended || shouldStop?.()) {
@@ -124,5 +170,8 @@ export async function exportClip(opts) {
     frames: drawn, fps: Math.round((drawn / Math.max(0.1, end - start)) * 10) / 10,
     width: w, height: h,
     from: start, to: end,
+    captions: captions?.length ? captions.length : 0,
+    titleCard: !!titleCard, endCard: !!endCard, lowerThird: !!lowerThird,
+    intro, outro,
   };
 }
