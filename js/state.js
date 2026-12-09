@@ -3,6 +3,7 @@
 
 import * as db from './db.js';
 import { computePhysical, possessionTimeline, possessionShare } from './core/metrics.js';
+import { selectVideo } from './core/load.js';
 import { defensiveLine } from './core/defline.js';
 import { shapeSeries, shapeSummary, averagePositions, estimateFormation, pressingMetrics, passingNetwork, superiority } from './core/tactical.js';
 import { buildHeatmap, occupancyStats, spatialEntropy } from './core/heatmap.js';
@@ -58,7 +59,7 @@ export async function loadMatch() {
   state.players = state.allPlayers.filter(p => p.teamId === state.match.teamId);
   state.events = (await db.byIndex('events', 'matchId', state.matchId)).sort((a, b) => a.t - b.t);
   state.calib = (await db.byIndex('calibrations', 'matchId', state.matchId))[0] ?? null;
-  state.video = (await db.byIndex('videos', 'matchId', state.matchId))[0] ?? null;
+  state.video = selectVideo(await db.byIndex('videos', 'matchId', state.matchId));
   const tracks = await db.byIndex('tracks', 'matchId', state.matchId);
   state.track = tracks.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))[0] ?? null;
   state.pitchShare = state.track ? trackPitchShare(state.track, state.match.pitch ?? { length: 105, width: 68 }) : null;
