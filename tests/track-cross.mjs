@@ -66,10 +66,16 @@ function startFrom(tapX, tapY, i0) {
   return { refused: false, key, box, ext0, f0, refScore: c0 / (box.w * box.h) };
 }
 
-function runFrom(tapX, tapY, { i0 = 3, dur = 6, fps = FPS, velFromPositions = true } = {}) {
+function runFrom(tapX, tapY, { i0 = 3, dur = 6, fps = FPS, velFromPositions = true, legacy = false } = {}) {
   const s = startFrom(tapX, tapY, i0);
   if (s.refused) return { refused: true };
-  const run = createRun({ key: s.key, box: s.box, refScore: s.refScore, extent: s.ext0, frame0: s.f0, fps, dur, velFromPositions });
+  // legacy turns off every guard added after the crossing fix, so the "old
+  // behaviour" side of the test stays a real failing case instead of quietly
+  // inheriting the new guards.
+  const run = createRun({
+    key: s.key, box: s.box, refScore: s.refScore, extent: s.ext0, frame0: s.f0, fps, dur, velFromPositions,
+    ...(legacy ? { distancePenalty: 0, camComp: false, clamp: 0, smoothPath: false, keyRefresh: 0, adaptiveRef: false, legacyRadius: true } : {}),
+  });
   while (!run.done && i0 + run.i < count) stepRun(run, frameAt(i0 + run.i));
   const fin = finishRun(run);
   const held = lastHeld(run);
@@ -82,7 +88,7 @@ function caseOf(name, tapX, tapY, tapPred, otherPred) {
   const r = runFrom(tapX, tapY);
   // The same case on the old velocity handling: if it does not fail, this test
   // cannot tell a fix from a coincidence.
-  const old = runFrom(tapX, tapY, { velFromPositions: false });
+  const old = runFrom(tapX, tapY, { velFromPositions: false, legacy: true });
   if (r.refused) { results.push({ name, ok: false, why: 'tap refused (no shirt colour)' }); return; }
   const i0 = 3;
   let held = 0, wrong = 0, firstWrongT = null, runLen = 0, worstRun = 0;
