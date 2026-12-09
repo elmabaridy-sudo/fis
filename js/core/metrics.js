@@ -72,7 +72,7 @@ function analyseSeries(series, { calibRms, span, dims, halfBreak, track }) {
     samples: series.length, coverage: 0,
     distance: 0, distanceByBand: { walk: 0, jog: 0, run: 0, hsr: 0, sprint: 0 },
     hsrDistance: 0, sprintDistance: 0, maxSpeed: 0, avgSpeed: 0,
-    sprints: 0, accels: 0, decels: 0, glitches: 0, gaps: 0,
+    sprints: 0, accels: 0, decels: 0, peakAccel: 0, peakDecel: 0, glitches: 0, gaps: 0,
     halves: null, zones: null, marginPct: 0, confidence: 'low',
     minutes: 0, workRate: 0, topSpeeds: [], speeds: [],
   };
@@ -116,6 +116,10 @@ function analyseSeries(series, { calibRms, span, dims, halfBreak, track }) {
       if (dtp > 0 && dtp <= MAX_BRIDGE_GAP) {
         const vprev = Math.hypot(a.x - series[i - 2].x, a.y - series[i - 2].y) / dtp;
         const acc = (v - vprev) / ((dtp + dt) / 2);
+        if (vprev <= MAX_PLAUSIBLE_SPEED) {
+          if (acc > res.peakAccel) res.peakAccel = acc;
+          if (acc < res.peakDecel) res.peakDecel = acc;
+        }
         if (acc > 2.5) { accelActive = true; accelT += dt; }
         else if (accelActive) { if (accelT >= 0.3) accelCount++; accelActive = false; accelT = 0; }
         if (acc < -2.5) { decelActive = true; decelT += dt; }
@@ -166,6 +170,8 @@ function analyseSeries(series, { calibRms, span, dims, halfBreak, track }) {
   res.maxSpeed = r2(res.maxSpeed * 3.6);   // km/h
   res.avgSpeed = r2(res.avgSpeed * 3.6);
   res.workRate = r2(res.workRate);
+  res.peakAccel = r2(res.peakAccel);
+  res.peakDecel = r2(res.peakDecel);
   return res;
 }
 
