@@ -1719,6 +1719,67 @@ import * as PIPE from '../js/pipeline.js';
   const sizes = fnt.map(f => Number(/(\d+)px/.exec(String(f))?.[1] ?? 0));
   ok('end card rows are at least 22px on a 640px frame', Math.min(...sizes.filter(Boolean)) >= 22, JSON.stringify(sizes));
 
+  // #37: the chart in the exported clip moves with the outro instead of sitting
+  // still. Checked both ways: the bars must grow with progress, and must not be
+  // drawn at all when there is nothing measured to plot.
+  const chRows = CMP.chartRows([
+    { label: 'عرض الفريق', value: 52, unit: 'م' },
+    { label: 'عمق الفريق', value: 34.8, unit: 'م' },
+    { label: 'خط الدفاع', value: 14.9, unit: 'م' },
+  ], { max: 4 });
+  ok('chart rows come out biggest first', chRows.length === 3 && chRows[0].label === 'عرض الفريق', chRows.map(r => r.label).join(' · '));
+  near('the biggest bar is a full length', chRows[0].frac, 1, 0.001);
+  near('a bar is its share of the biggest value', chRows[1].frac, 34.8 / 52, 0.001);
+  ok('a row with no finite value is dropped, not drawn as zero',
+    CMP.chartRows([{ label: 'أ', value: NaN }, { label: 'ب', value: 0 }, { label: '', value: 5 }, { label: 'ج', value: 3 }]).length === 1);
+  ok('rows are capped at the requested maximum',
+    CMP.chartRows(Array.from({ length: 9 }, (_, i) => ({ label: 'ل' + i, value: i + 1 })), { max: 5 }).length === 5);
+
+  const chRec = [];
+  const mkChartCtx = () => {
+    const o = {
+      font: '', fillStyle: '', globalAlpha: 1, textAlign: '', textBaseline: '',
+      fillRect: (x, y, w2, h2) => chRec.push(['rect', x, y, w2, h2, o.fillStyle]),
+      fillText: (t, x, y) => chRec.push(['text', t, x, y, o.font, o.textAlign]),
+      measureText: t => ({ width: String(t).length * 10 }),
+    };
+    return o;
+  };
+  const accentBars = () => chRec.filter(c => c[0] === 'rect' && /5ef0a8/i.test(String(c[5]))).map(c => c[3]);
+  chRec.length = 0;
+  const drawnFull = CMP.drawAnimatedChart(mkChartCtx(), 640, 384, { title: 'الأرقام', bars: chRows, progress: 1, top: 40 });
+  const full = accentBars();
+  ok('the chart draws one bar per row', drawnFull === 3 && full.length === 3, `${drawnFull} صف · ${full.length} عمود`);
+  const area = (640 - CMP.safeMargin(640)) - (CMP.safeMargin(640) + Math.round(640 * 0.16));
+  ok('the biggest bar fills the whole bar area at progress 1', Math.abs(full[0] - area) <= 1, `${full[0]}px من ${area}px`);
+  ok('every bar and track sits inside the 5% safe margin',
+    chRec.filter(c => c[0] === 'rect').every(c => c[1] >= CMP.safeMargin(640) - 1 && c[1] + c[3] <= 640 - CMP.safeMargin(640) + 1),
+    JSON.stringify(chRec.filter(c => c[0] === 'rect').map(c => [Math.round(c[1]), Math.round(c[1] + c[3])])));
+  const chFonts = chRec.filter(c => c[0] === 'text').map(c => Number(/(\d+)px/.exec(String(c[4]))?.[1] ?? 0));
+  ok('chart text stays at or above the minimum font', Math.min(...chFonts.filter(Boolean)) >= CMP.minFont(640), JSON.stringify(chFonts));
+  ok('chart labels are right aligned', chRec.filter(c => c[0] === 'text' && c[5] === 'right').every(c => c[2] <= 640 - CMP.safeMargin(640)), 'كل الملصقات');
+
+  chRec.length = 0;
+  CMP.drawAnimatedChart(mkChartCtx(), 640, 384, { title: 'الأرقام', bars: chRows, progress: 0.5, top: 40 });
+  const half = accentBars();
+  ok('at progress 0.5 every bar is half of its full length',
+    half.length === 3 && half.every((w2, i) => Math.abs(w2 - full[i] / 2) <= 1), `${JSON.stringify(half)} مقابل ${JSON.stringify(full)}`);
+
+  chRec.length = 0;
+  CMP.drawAnimatedChart(mkChartCtx(), 640, 384, { title: 'الأرقام', bars: chRows, progress: 0, top: 40 });
+  ok('at progress 0 nothing has grown yet', accentBars().length === 0, `${accentBars().length} عمود`);
+
+  chRec.length = 0;
+  ok('no bars means nothing drawn and a zero count',
+    CMP.drawAnimatedChart(mkChartCtx(), 640, 384, { bars: [], progress: 1 }) === 0 && chRec.length === 0);
+
+  chRec.length = 0;
+  CMP.drawEndCard(mkChartCtx(), 640, 384, { title: 'الأرقام', stats: [{ label: 'عرض الفريق', value: '52 م' }], bars: chRows, progress: 1 });
+  ok('the end card draws the moving bars when it has numbers to plot', accentBars().length === 3, `${accentBars().length} عمود`);
+  chRec.length = 0;
+  CMP.drawEndCard(mkChartCtx(), 640, 384, { title: 'الأرقام', stats: [{ label: 'عرض الفريق', value: '52 م' }] });
+  ok('the end card draws no bars when none were passed', accentBars().length === 0, `${accentBars().length} عمود`);
+
   // #18: set-piece positioning, measured in metres from tracked points.
   const spFrame = { pos: {}, team: {}, ball: [100, 34] };
   // six attackers inside the box (goal at x=105), three queued for the second ball
