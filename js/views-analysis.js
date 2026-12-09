@@ -12,6 +12,7 @@ import { ratePlayer } from './analyst.js';
 import { phaseReport } from './core/phases.js';
 import { formationGeometry } from './core/tactical.js';
 import { loadEstimate } from './core/load.js';
+import { visiblePrefix } from './core/overlay.js';
 import { buildReport, reportHTML, eventsCSV, metricsCSV, reportJSON, buildWorkbook, buildDeck } from './report.js';
 
 const dims = () => state.match?.pitch ?? { length: 105, width: 68 };
@@ -385,19 +386,37 @@ export const tactical = {
       const c = ch.getContext('2d');
       const s = state.shape.series;
       const w = ch.width, h = ch.height, pad = 28;
-      c.clearRect(0, 0, w, h);
-      c.strokeStyle = '#22314a'; c.beginPath(); c.moveTo(pad, h - pad); c.lineTo(w - 8, h - pad); c.stroke();
       const maxY = Math.max(...s.map(p => Math.max(p.width, p.depth))) * 1.15 || 60;
       const X = i => pad + (i / Math.max(1, s.length - 1)) * (w - pad - 8);
       const Y = v => h - pad - (v / maxY) * (h - pad * 2);
-      for (const [key, color] of [['width', '#39d98a'], ['depth', '#4aa8ff']]) {
-        c.beginPath(); c.strokeStyle = color; c.lineWidth = 2;
-        s.forEach((p, i) => i ? c.lineTo(X(i), Y(p[key])) : c.moveTo(X(i), Y(p[key])));
-        c.stroke();
-      }
-      c.fillStyle = '#8fa3bf'; c.font = '11px sans-serif'; c.textAlign = 'right';
-      c.fillText('متر', pad - 4, 14);
-      c.fillText(fmt(maxY, 0), pad - 4, 26);
+      const paint = (k) => {
+        const vis = visiblePrefix(s, k);
+        c.clearRect(0, 0, w, h);
+        c.strokeStyle = '#22314a'; c.beginPath(); c.moveTo(pad, h - pad); c.lineTo(w - 8, h - pad); c.stroke();
+        for (const [key, color] of [['width', '#39d98a'], ['depth', '#4aa8ff']]) {
+          c.beginPath(); c.strokeStyle = color; c.lineWidth = 2;
+          vis.forEach((p, i) => i ? c.lineTo(X(i), Y(p[key])) : c.moveTo(X(i), Y(p[key])));
+          c.stroke();
+        }
+        c.fillStyle = '#8fa3bf'; c.font = '11px sans-serif'; c.textAlign = 'right';
+        c.fillText('متر', pad - 4, 14);
+        c.fillText(fmt(maxY, 0), pad - 4, 26);
+        if (k < 1) {
+          c.fillStyle = '#f0b429'; c.textAlign = 'left';
+          c.fillText(`بيرسم… ${Math.round(k * 100)}%`, pad + 8, 14);
+        }
+      };
+      // #37: the chart draws itself along the clip instead of appearing as a
+      // finished picture, so the movement reads as movement.
+      let t0 = null;
+      const tick = (ts) => {
+        if (t0 == null) t0 = ts;
+        const k = Math.min(1, (ts - t0) / 900);
+        paint(k);
+        if (k < 1) requestAnimationFrame(tick);
+      };
+      paint(0);
+      requestAnimationFrame(tick);
     }
   },
 };
