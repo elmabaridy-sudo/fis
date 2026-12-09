@@ -167,7 +167,12 @@ export function stepRun(st, frame) {
     let px2 = st.box.x, py2 = st.box.y;
     if (st.smoothPath && st.cons.length >= 3) {
       const m = medianCentre(st.cons);
-      px2 = Math.round(m.x - st.box.w / 2); py2 = Math.round(m.y - st.box.h / 2);
+      // #57: the middle of the last three accepted centres is one frame behind a player who
+      // is moving, so every reported position trailed him (measured: -2.4 px on a target
+      // moving 3 px/frame). Adding one frame of the tracked velocity removes the lag and adds
+      // no jitter, because a stationary player has velocity ~0.
+      const lagX = st.vel?.x ?? 0, lagY = st.vel?.y ?? 0;
+      px2 = Math.round(m.x + lagX - st.box.w / 2); py2 = Math.round(m.y + lagY - st.box.h / 2);
     }
     st.steps.push({ x: px2, y: py2, w: st.box.w, h: st.box.h, lost: false, unsure: thisUnsure, shift, merged: st.mergedHold, reason: hadLostRun > 0 ? 'recover' : null, gapFrames: hadLostRun });
     st.hist.push({ box: { ...st.box }, vel: { ...st.vel } });
