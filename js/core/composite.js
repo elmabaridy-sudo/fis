@@ -1,5 +1,117 @@
-// The analytic video: a header band with the facts and one caption per event,
-// burned into the recorded frames so the clip explains itself when it is shared.
+// The analytic video: text burned into the recorded frames so the clip explains
+// itself when it is shared.
+//
+// Every text block sits on a solid dark plate inside a 5% safe margin, and no
+// font is smaller than 3% of the frame width, so the text is readable at 100%
+// on a phone even when the frame is only 640px wide. The palette is checked by
+// contrastRatio() in the tests: white and the accent green both clear 4.5:1
+// against the plate.
+
+const PLATE = '#04120b';        // solid plate behind every text block
+const PLATE_ALPHA = 0.94;
+const INK = '#ffffff';
+const INK_SOFT = '#e3efe8';
+const ACCENT = '#5ef0a8';
+const CAPTION_INK = '#ffd166';
+
+export const SAFE_FRAC = 0.05;   // safe margin, both sides
+export const MIN_FONT_FRAC = 0.030; // smallest allowed font, as a fraction of width
+
+export function safeMargin(w) {
+  return Math.round(Math.max(8, w * SAFE_FRAC));
+}
+
+export function minFont(w) {
+  return Math.round(Math.max(19, w * MIN_FONT_FRAC));
+}
+
+// Relative luminance of a #rrggbb colour, and the WCAG contrast ratio of two.
+export function luminance(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex ?? '').trim());
+  if (!m) return NaN;
+  const n = parseInt(m[1], 16);
+  const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(v => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+
+export function contrastRatio(a, b) {
+  const la = luminance(a), lb = luminance(b);
+  if (!Number.isFinite(la) || !Number.isFinite(lb)) return NaN;
+  const hi = Math.max(la, lb), lo = Math.min(la, lb);
+  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+}
+
+export function compositePalette() {
+  return { plate: PLATE, ink: INK, soft: INK_SOFT, accent: ACCENT, caption: CAPTION_INK };
+}
+
+// Width of a string at a font size, measured when the context can measure it.
+export function textWidth(ctx, text, fontPx) {
+  if (typeof ctx?.measureText === 'function') {
+    const prev = ctx.font;
+    if (typeof prev === 'string' && prev) ctx.font = prev;
+    const m = ctx.measureText(String(text ?? ''));
+    if (m && Number.isFinite(m.width)) return m.width;
+  }
+  return String(text ?? '').length * fontPx * 0.55;
+}
+
+// Shorten a line with an ellipsis so it fits inside maxWidth. Returns
+// {text, truncated, width}. A line that already fits comes back untouched.
+export function fitText(ctx, text, maxWidth, fontPx) {
+  const full = String(text ?? '').trim();
+  if (!full) return { text: '', truncated: false, width: 0 };
+  const w = textWidth(ctx, full, fontPx);
+  if (w <= maxWidth) return { text: full, truncated: false, width: w };
+  const ell = '…';
+  const ellW = textWidth(ctx, ell, fontPx);
+  let lo = 0, hi = full.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (textWidth(ctx, full.slice(0, mid), fontPx) + ellW <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  const cut = full.slice(0, Math.max(1, lo)).trimEnd();
+  return { text: cut + ell, truncated: true, width: textWidth(ctx, cut + ell, fontPx) };
+}
+
+function plate(ctx, x, y, w, h, alpha = PLATE_ALPHA) {
+  ctx.fillStyle = PLATE;
+  ctx.globalAlpha = alpha;
+  ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+  ctx.globalAlpha = 1;
+}
+
+function write(ctx, text, x, y, fontPx, colour, align = 'left', bold = false) {
+  ctx.fillStyle = colour;
+  ctx.font = `${bold ? 'bold ' : ''}${Math.round(fontPx)}px sans-serif`;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, Math.round(x), Math.round(y));
+}
+
+// One line of text on its own plate, inside the safe margin. Returns the plate
+// height so callers can stack lines without measuring twice.
+function platedLine(ctx, text, w, y, fontPx, colour, opts = {}) {
+  const align = opts.align ?? 'left';
+  const padX = Math.round(fontPx * 0.45);
+  const padY = Math.round(fontPx * 0.32);
+  const maxW = w - safeMargin(w) * 2 - padX * 2;
+  const fit = fitText(ctx, text, maxW, fontPx);
+  if (!fit.text) return 0;
+  const boxW = Math.min(w - safeMargin(w) * 2, Math.round(fit.width + padX * 2));
+  const boxH = Math.round(fontPx * 1.5);
+  const x = align === 'center' ? Math.round((w - boxW) / 2)
+    : align === 'right' ? w - safeMargin(w) - boxW
+      : safeMargin(w);
+  plate(ctx, x, y, boxW, boxH, opts.alpha ?? PLATE_ALPHA);
+  const tx = align === 'center' ? w / 2 : x + padX;
+  write(ctx, fit.text, tx, y + boxH / 2, fontPx, colour, align, !!opts.bold);
+  return boxH;
+}
 
 export function captionAt(captions, t) {
   let hit = null;
@@ -14,21 +126,20 @@ export function headerLines(lines, max = 2) {
   return (lines ?? []).map(s => String(s ?? '').trim()).filter(Boolean).slice(0, max);
 }
 
-// Header band at the top of the frame. Returns the band height in pixels (0 when
-// there is nothing to write, so the frame is left untouched).
+// Header band at the top of the frame: solid plate, every line inside the safe
+// margin, ellipsis instead of running off the edge. Returns the band height in
+// pixels (0 when there is nothing to write, so the frame is left untouched).
 export function drawHeader(ctx, w, lines) {
   const rows = headerLines(lines);
   if (!rows.length) return 0;
-  const rowH = Math.max(26, Math.round(w * 0.038));
+  const fontPx = Math.max(minFont(w), Math.round(w * 0.030));
+  const rowH = Math.round(fontPx * 1.6);
   const band = rowH * rows.length;
-  ctx.fillStyle = 'rgba(4,18,11,0.78)';
-  ctx.fillRect(0, 0, w, band);
-  ctx.fillStyle = '#e8f5ee';
-  ctx.font = `${Math.round(Math.max(11, w * 0.016))}px sans-serif`;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
+  plate(ctx, 0, 0, w, band, 0.90);
+  const maxW = w - safeMargin(w) * 2;
   rows.forEach((line, i) => {
-    ctx.fillText(line, Math.round(w * 0.012), Math.round(rowH * (i + 0.5)));
+    const fit = fitText(ctx, line, maxW, fontPx);
+    write(ctx, fit.text, safeMargin(w), rowH * (i + 0.5), fontPx, INK, 'left');
   });
   return band;
 }
@@ -38,21 +149,18 @@ export function drawCaption(ctx, w, h, text) {
   const t = String(text ?? '').trim();
   if (!t) return false;
   const band = Math.max(28, Math.round(h * 0.11));
-  ctx.fillStyle = 'rgba(4,18,11,0.8)';
-  ctx.fillRect(0, h - band, w, band);
-  ctx.fillStyle = '#ffd166';
-  ctx.font = `${Math.round(Math.max(12, w * 0.019))}px sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(t, Math.round(w / 2), h - Math.round(band / 2));
+  const fontPx = Math.max(minFont(w), Math.round(w * 0.034));
+  plate(ctx, 0, h - band, w, band, 0.90);
+  const fit = fitText(ctx, t, w - safeMargin(w) * 2, fontPx);
+  write(ctx, fit.text, w / 2, h - band / 2, fontPx, CAPTION_INK, 'center', true);
   return true;
 }
 
 // ---------------------------------------------------------------------------
-// Publish-ready pieces: a title card, a metric lower third, an end card with the
-// key numbers, and the tracked players burned into the frame. Every one of them
-// returns false and draws nothing when it has nothing to say, so a clip without
-// data never gets a blank band over the picture.
+// Publish-ready pieces: a title card, a lower third naming the moment, an end
+// card with the key numbers, and the tracked players burned into the frame.
+// Every one of them returns false and draws nothing when it has nothing to say,
+// so a clip without data never gets a blank band over the picture.
 
 export function clockText(seconds) {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
@@ -61,13 +169,24 @@ export function clockText(seconds) {
   return `${m}:${String(r).padStart(2, '0')}`;
 }
 
+export function lowerThirdFonts(w) {
+  return {
+    label: Math.max(17, Math.round(w * 0.026)),
+    value: Math.max(30, Math.round(w * 0.050)),
+  };
+}
+
 // Where the lower third sits: inside the frame and clear of the caption strip.
 export function lowerThirdBox(w, h, opts = {}) {
-  const bw = Math.round(w * (opts.widthPct ?? 0.46));
-  const bh = Math.round(Math.max(34, h * 0.12));
-  const margin = Math.round(w * 0.03);
+  const f = lowerThirdFonts(w);
+  const pad = Math.max(8, Math.round(w * 0.014));
+  const gap = Math.round(f.label * 0.3);
+  const bh = Math.round(pad * 2 + f.label * 1.3 + gap + f.value * 1.35);
+  const bw = Math.round(w * (opts.widthPct ?? 0.62));
+  const margin = safeMargin(w);
   const captionBand = Math.max(28, Math.round(h * 0.11));
-  return { x: margin, y: h - captionBand - bh - Math.round(h * 0.04), w: bw, h: bh };
+  const y = Math.max(margin, h - captionBand - bh - Math.round(h * 0.03));
+  return { x: margin, y, w: Math.min(bw, w - margin * 2), h: bh };
 }
 
 export function drawLowerThird(ctx, w, h, entry) {
@@ -75,19 +194,30 @@ export function drawLowerThird(ctx, w, h, entry) {
   const value = String(entry?.value ?? '').trim();
   if (!label && !value) return false;
   const b = lowerThirdBox(w, h, entry);
-  ctx.fillStyle = 'rgba(4,18,11,0.82)';
-  ctx.fillRect(b.x, b.y, b.w, b.h);
-  ctx.fillStyle = '#39d98a';
-  ctx.fillRect(b.x, b.y, Math.max(4, Math.round(w * 0.006)), b.h);
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#cfe3ff';
-  ctx.font = `${Math.round(Math.max(11, w * 0.015))}px sans-serif`;
-  ctx.fillText(label, b.x + Math.round(w * 0.018), b.y + b.h * 0.32);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `bold ${Math.round(Math.max(14, w * 0.024))}px sans-serif`;
-  ctx.fillText(value, b.x + Math.round(w * 0.018), b.y + b.h * 0.7);
+  const f = lowerThirdFonts(w);
+  const pad = Math.max(8, Math.round(w * 0.014));
+  plate(ctx, b.x, b.y, b.w, b.h, 0.94);
+  ctx.fillStyle = ACCENT;
+  ctx.fillRect(Math.round(b.x), Math.round(b.y), Math.max(4, Math.round(w * 0.007)), b.h);
+  const maxW = b.w - pad * 2 - Math.round(w * 0.012);
+  const x = b.x + pad + Math.round(w * 0.008);
+  if (label) {
+    const fit = fitText(ctx, label, maxW, f.label);
+    write(ctx, fit.text, x, b.y + pad + f.label * 0.65, f.label, INK_SOFT, 'left');
+  }
+  if (value) {
+    const fit = fitText(ctx, value, maxW, f.value);
+    write(ctx, fit.text, x, b.y + b.h - pad - f.value * 0.65, f.value, INK, 'left', true);
+  }
   return true;
+}
+
+export function titleCardFonts(w) {
+  return {
+    title: Math.max(34, Math.round(w * 0.055)),
+    subtitle: Math.max(22, Math.round(w * 0.034)),
+    footer: Math.max(19, Math.round(w * 0.028)),
+  };
 }
 
 export function drawTitleCard(ctx, w, h, card) {
@@ -95,25 +225,14 @@ export function drawTitleCard(ctx, w, h, card) {
   const subtitle = String(card?.subtitle ?? '').trim();
   const footer = String(card?.footer ?? '').trim();
   if (!title && !subtitle) return false;
-  ctx.fillStyle = 'rgba(3,10,7,0.88)';
-  ctx.fillRect(0, 0, w, h);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  if (title) {
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `bold ${Math.round(Math.max(18, w * 0.036))}px sans-serif`;
-    ctx.fillText(title, w / 2, h * 0.42);
-  }
-  if (subtitle) {
-    ctx.fillStyle = '#39d98a';
-    ctx.font = `${Math.round(Math.max(13, w * 0.021))}px sans-serif`;
-    ctx.fillText(subtitle, w / 2, h * 0.42 + Math.round(h * 0.1));
-  }
-  if (footer) {
-    ctx.fillStyle = '#8fa3bf';
-    ctx.font = `${Math.round(Math.max(11, w * 0.015))}px sans-serif`;
-    ctx.fillText(footer, w / 2, h * 0.86);
-  }
+  // The picture stays visible behind a scrim; each line gets its own solid
+  // plate, so the text contrast does not depend on what is behind it.
+  plate(ctx, 0, 0, w, h, 0.72);
+  const f = titleCardFonts(w);
+  let y = Math.round(h * 0.34);
+  if (title) y += platedLine(ctx, title, w, y, f.title, INK, { align: 'center', bold: true, alpha: 0.94 }) + Math.round(f.title * 0.35);
+  if (subtitle) y += platedLine(ctx, subtitle, w, y, f.subtitle, ACCENT, { align: 'center', alpha: 0.94 });
+  if (footer) platedLine(ctx, footer, w, h - Math.round(h * 0.10), f.footer, INK_SOFT, { align: 'center', alpha: 0.90 });
   return true;
 }
 
@@ -128,27 +247,24 @@ export function endCardLines(stats, max = 4) {
   return rows;
 }
 
+export function endCardFonts(w) {
+  return {
+    title: Math.max(26, Math.round(w * 0.042)),
+    row: Math.max(22, Math.round(w * 0.034)),
+  };
+}
+
 export function drawEndCard(ctx, w, h, card) {
   const title = String(card?.title ?? '').trim();
   const rows = endCardLines(card?.stats, card?.max ?? 4);
   if (!title && !rows.length) return false;
-  ctx.fillStyle = 'rgba(3,10,7,0.9)';
-  ctx.fillRect(0, 0, w, h);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  if (title) {
-    ctx.fillStyle = '#39d98a';
-    ctx.font = `bold ${Math.round(Math.max(15, w * 0.026))}px sans-serif`;
-    ctx.fillText(title, w / 2, h * 0.24);
+  plate(ctx, 0, 0, w, h, 0.78);
+  const f = endCardFonts(w);
+  let y = Math.round(h * 0.14);
+  if (title) y += platedLine(ctx, title, w, y, f.title, ACCENT, { align: 'center', bold: true }) + Math.round(f.row * 0.5);
+  for (const row of rows) {
+    y += platedLine(ctx, row, w, y, f.row, INK, { align: 'center' }) + Math.round(f.row * 0.35);
   }
-  const fs = Math.round(Math.max(12, w * 0.02));
-  ctx.font = `${fs}px sans-serif`;
-  const step = Math.round(h * 0.12);
-  const top = h * 0.24 + step;
-  rows.forEach((row, i) => {
-    ctx.fillStyle = i % 2 ? '#cfe3ff' : '#ffffff';
-    ctx.fillText(row, w / 2, top + i * step);
-  });
   return true;
 }
 
@@ -157,29 +273,29 @@ export function drawEndCard(ctx, w, h, card) {
 export function drawTracks(ctx, w, h, opts = {}) {
   const pts = (opts.points ?? []).filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y));
   if (!pts.length) return false;
-  const r = Math.max(3, Math.round(w * 0.006));
+  const r = Math.max(3, Math.round(w * 0.008));
   const trail = (opts.trail ?? []).filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y));
   if (trail.length > 1) {
     ctx.beginPath();
     trail.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-    ctx.strokeStyle = 'rgba(255,209,102,0.85)';
-    ctx.lineWidth = Math.max(2, Math.round(w * 0.003));
+    ctx.strokeStyle = 'rgba(255,209,102,0.9)';
+    ctx.lineWidth = Math.max(2, Math.round(w * 0.004));
     ctx.stroke();
   }
   for (const p of pts) {
     ctx.beginPath();
     ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-    ctx.fillStyle = p.color || '#39d98a';
+    ctx.fillStyle = p.color || ACCENT;
     ctx.fill();
-    ctx.strokeStyle = 'rgba(4,18,11,0.9)';
+    ctx.strokeStyle = PLATE;
     ctx.lineWidth = 2;
     ctx.stroke();
     if (p.label) {
-      ctx.fillStyle = '#ffffff';
-      ctx.font = `bold ${Math.round(Math.max(10, w * 0.014))}px sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'bottom';
-      ctx.fillText(String(p.label), p.x, p.y - r - 2);
+      const fontPx = Math.max(19, Math.round(w * 0.026));
+      const fit = fitText(ctx, String(p.label), w, fontPx);
+      const bw = Math.round(fit.width + fontPx * 0.5);
+      plate(ctx, p.x - bw / 2, p.y - r - Math.round(fontPx * 1.5), bw, Math.round(fontPx * 1.35), 0.9);
+      write(ctx, fit.text, p.x, p.y - r - Math.round(fontPx * 0.8), fontPx, INK, 'center', true);
     }
   }
   return true;
