@@ -342,6 +342,24 @@ export function rankRefind(cands, { last = null, vel = null, travelFrames = 1 } 
   return { blob: best.blob, suspect: best.behind, cos: best.cos, toPred: best.toPred, ranked: scored };
 }
 
+/**
+ * How much of the frame the colour under the tap covers.
+ *
+ * A shirt covers a fraction of a percent of the frame. Grass, crowd and the
+ * advertising boards cover several percent, and a tap that lands on those
+ * produces a key that tracks the pitch instead of a player: the box then walks
+ * off with the camera and the analyst is told a player was lost who was never
+ * found. This is the measurement that tells the two apart, and it is a ratio so
+ * it does not depend on the clip's resolution.
+ */
+export function keyCoverage(rgba, w, h, key) {
+  if (!rgba || !key) return 0;
+  const m = colorMask(rgba, w, h, key);
+  let n = 0;
+  for (let i = 0; i < m.length; i++) if (m[i]) n++;
+  return n / (w * h);
+}
+
 export function reacquire(mask, w, h, opts = {}) {
   const { refScore = null, prevExtent = null, last = null, maxRatio = 1.45, minRatio = 0.69, maxTravel = null } = opts;
   const minDensity = refScore != null ? Math.max(0.45 * refScore, 0.015) : 0.02;
