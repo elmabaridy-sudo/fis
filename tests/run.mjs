@@ -2462,6 +2462,24 @@ import * as PIPE from '../js/pipeline.js';
     ps > -1 && src.slice(ps, ps + 900).includes('requestAnimationFrame'));
 }
 
+/* ---------- the continue button is on screen and answers (#47) ---------- */
+{
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../js/views-video.js', import.meta.url), 'utf8');
+  const tag = src.match(/<button[^>]*id="ptContinue"[^>]*>/);
+  ok('the continue button is not hidden in the markup',
+    !!tag && !/display\s*:\s*none/.test(tag[0]), tag ? tag[0].slice(0, 90) : 'no button');
+  ok('nothing hides the continue button at run time',
+    !/\$\('#ptContinue', root\)[^\n]*style\.display/.test(src));
+  const h = src.indexOf("$('#ptContinue', root)?.addEventListener");
+  const body = src.slice(h, h + 1600);
+  ok('the continue button names a missing calibration', body.includes('state.calib?.H'));
+  ok('the continue button names a missing track', body.includes('لسه مفيش مسار'));
+  ok('the continue button is not silent while a run is live', /if \(ptRun\) \{[\s\S]{0,220}toast\(why/.test(body));
+  ok('a run with four corners and no saved calibration warns about the metres',
+    src.includes('المعايرة مش متحفظة'));
+}
+
 /* ---------- summary ---------- */
 // `--all` prints every assertion with the number it measured, so a claim in the
 // status table can point at the exact line that produced it.
