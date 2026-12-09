@@ -2,6 +2,8 @@
 import * as db from './db.js';
 import { state, boot as bootState, loadMatch } from './state.js';
 import { $, toast, matchTitle } from './ui.js';
+import { shouldAutoBackup } from './core/backup.js';
+import { backupDownload } from './backup-file.js';
 import { seedIntegrations } from './integrations.js';
 import * as core from './views.js';
 import * as vid from './views-video.js';
@@ -73,6 +75,18 @@ function buildTabs() {
   }
 }
 
+// A copy of the data into Downloads, once a day at most, and only when something
+// changed since the last one. No message: the settings screen shows the date.
+// This is the copy that survives the browser's own data being cleared.
+async function autoBackup() {
+  try {
+    const st = await db.backupState();
+    const dirty = st ? !!st.dirty : await db.hasAnyData();
+    if (!shouldAutoBackup({ dirty, lastAt: st?.lastAt })) return;
+    await backupDownload();
+  } catch { /* an automatic backup must never break the app */ }
+}
+
 async function main() {
   buildTabs();
   try {
@@ -84,6 +98,7 @@ async function main() {
   }
   window.addEventListener('hashchange', renderRoute);
   await renderRoute();
+  autoBackup();
 
   // network state
   const net = $('#netState');
