@@ -41,6 +41,8 @@ import * as OV from '../js/core/overlay.js';
 import * as HL from '../js/core/highlights.js';
 import * as CP from '../js/core/composite.js';
 import * as TM from '../js/core/trackmerge.js';
+import * as KC from '../js/core/kitclass.js';
+import * as PIPE from '../js/pipeline.js';
 
 /* ---------- 1. math ---------- */
 {
@@ -1870,6 +1872,139 @@ import * as TM from '../js/core/trackmerge.js';
   ok('without calibration the run is refused, not stored in the wrong place', noCal.ok === false && /معايرة/.test(noCal.reason), noCal.reason);
   const allLost = TM.mergeRun([], [{ x: 1, y: 1, w: 2, h: 2, lost: true }], { t0: 0, fps: 10, H, pid: 'trk1' });
   ok('a run where every frame was lost adds nothing', allLost.ok === false, allLost.reason);
+}
+
+/* ---------- kit colour: referee against the two team kits ---------- */
+{
+  // Synthetic frames with known kit colours: the point is to fail on the wrong
+  // case (a referee not named, or a team player called a referee) and pass on the
+  // right one. Nothing here reads a real clip; the real numbers are measured in
+  // the browser on the app's own videos.
+  const W = 640, H = 360;
+  const GRASS = [58, 120, 52], SHORTS = [38, 34, 32];
+  const RED = [190, 40, 40], BLUE = [30, 60, 160], BLACK = [22, 22, 24], YELLOW = [235, 205, 40], NAVY = [40, 50, 120];
+  const paint = (kits) => {
+    const data = new Uint8ClampedArray(W * H * 4);
+    for (let i = 0; i < W * H; i++) { data[i * 4] = GRASS[0]; data[i * 4 + 1] = GRASS[1]; data[i * 4 + 2] = GRASS[2]; data[i * 4 + 3] = 255; }
+    const boxes = [];
+    kits.forEach((c, i) => {
+      const bw = 34, bh = 78, x = 20 + (i % 8) * 74, y = 60 + Math.floor(i / 8) * 100;
+      for (let yy = y; yy < y + bh; yy++) for (let xx = x; xx < x + bw; xx++) {
+        const f = (yy - y) / bh;
+        const col = (f >= 0.22 && f < 0.55) ? c : SHORTS;
+        const k = (yy * W + xx) * 4;
+        data[k] = col[0]; data[k + 1] = col[1]; data[k + 2] = col[2]; data[k + 3] = 255;
+      }
+      boxes.push({ c: 0, s: 0.8, x, y, w: bw, h: bh });
+    });
+    return { data, boxes };
+  };
+  const frame = (t, kits) => {
+    const { data, boxes } = paint(kits);
+    return { t, det: 1, boxes, kitColors: boxes.map(b => KC.torsoColor(data, W, H, b)) };
+  };
+  const rep = (c, n) => Array.from({ length: n }, () => c);
+
+  // Reading one torso.
+  {
+    const { data, boxes } = paint([RED]);
+    const c = KC.torsoColor(data, W, H, boxes[0]);
+    ok('the torso colour reads back the shirt it was painted with',
+      c && Math.abs(c.r - RED[0]) <= 2 && Math.abs(c.g - RED[1]) <= 2 && Math.abs(c.b - RED[2]) <= 2,
+      `got ${c ? `${c.r},${c.g},${c.b}` : 'null'} want ${RED.join(',')} · ${c?.samples ?? 0} عينة · نقاء ${c?.purity}`);
+    ok('a box too small to read returns nothing instead of a colour',
+      KC.torsoColor(data, W, H, { x: 5, y: 5, w: 6, h: 8 }) === null, 'صندوق ٦×٨ بكسل');
+    ok('a box that is all grass returns nothing (no shirt to read)',
+      KC.torsoColor(data, W, H, { x: 400, y: 300, w: 40, h: 50 }) === null, 'منطقة نجيلة فاضية');
+  }
+
+  // Two teams, no referee: nothing may be called a referee.
+  {
+    const f = frame(0, [...rep(RED, 10), ...rep(BLUE, 11)]);
+    const r = KC.classifyDetection([f]);
+    ok('two kits split into two team clusters', r.centroids.length === 2, `مراكز ${r.centroids.length} · مسافة ${r.separation}`);
+    ok('a clip with no referee in it reports zero referees',
+      r.stats.refereeBoxes === 0, `حكام ${r.stats.refereeBoxes} · لاعبين ${r.stats.playerBoxes}`);
+    ok('every player is counted as a player', r.stats.playerBoxes === 21, `${r.stats.playerBoxes} لاعب`);
+    ok('no box is left unreadable', r.stats.unknownBoxes === 0, `غير مقروء ${r.stats.unknownBoxes}`);
+  }
+
+  // One referee in black among 21 players: exactly one box, and the players drop by one.
+  {
+    const f = frame(0, [...rep(RED, 10), ...rep(BLUE, 11), BLACK]);
+    const r = KC.classifyDetection([f]);
+    ok('a black kit far from both teams is named a referee',
+      r.stats.refereeBoxes === 1 && r.stats.avgReferees === 1, `حكام ${r.stats.refereeBoxes} · متوسط ${r.stats.avgReferees}`);
+    ok('the referee is not counted as a player',
+      r.stats.playerBoxes === 21, `${r.stats.playerBoxes} لاعب من ٢٢ صندوق`);
+    const refAt = f.roles.indexOf('referee');
+    ok('the referee is the black-kit box and nobody else', refAt === 21, `موضع الحكم ${refAt} من ${f.roles.length}`);
+    const c = KC.classifyPerson(f.kitColors[21], r.centroids);
+    ok('the referee verdict carries its distance and a confidence', c.conf > 0.5 && c.dist > 85, `ثقة ${c.conf} · أقرب فرق ${c.dist} · ${c.reason}`);
+  }
+
+  // A goalkeeper in yellow: a different kit, but not a referee.
+  {
+    const f = frame(0, [...rep(RED, 10), ...rep(BLUE, 11), YELLOW]);
+    const r = KC.classifyDetection([f]);
+    ok('a yellow keeper is called a different kit, not a referee',
+      r.stats.refereeBoxes === 0 && r.stats.otherKitBoxes === 1, `حكام ${r.stats.refereeBoxes} · طقم مختلف ${r.stats.otherKitBoxes}`);
+    ok('the yellow keeper still counts as a player, because that is not proven',
+      r.stats.playerBoxes === 21, `${r.stats.playerBoxes} لاعب`);
+  }
+
+  // A referee kit close to the blue team: must NOT be called a referee.
+  {
+    const f = frame(0, [...rep(RED, 10), ...rep(BLUE, 11), NAVY]);
+    const r = KC.classifyDetection([f]);
+    const c = KC.classifyPerson(f.kitColors[21], r.centroids);
+    ok('a dark kit close to a team colour is not called a referee',
+      r.stats.refereeBoxes === 0, `حكام ${r.stats.refereeBoxes} · أقرب فرق ${c.dist} · ${c.role}`);
+    // A/B are named by the swatches the screen shows, so the check is that the navy
+    // box lands in the same cluster as a known blue box, not in a fixed letter.
+    ok('that box is counted with the team it matches',
+      c.role === f.roles[10] && c.role !== 'referee' && r.stats.playerBoxes === 22,
+      `${c.role} زي صندوق أزرق معروف (${f.roles[10]}) · ${r.stats.playerBoxes} لاعب`);
+  }
+
+  // One kit only: the cluster must collapse instead of inventing a second team.
+  {
+    const f = frame(0, rep(RED, 12));
+    const r = KC.classifyDetection([f]);
+    ok('a single-kit clip collapses to one cluster', r.centroids.length === 1 && r.collapsed === true, `مراكز ${r.centroids.length} · مسافة ${r.separation}`);
+    ok('a single-kit clip invents no referee', r.stats.refereeBoxes === 0, `حكام ${r.stats.refereeBoxes}`);
+    ok('a single-kit clip still counts its players', r.stats.playerBoxes === 12, `${r.stats.playerBoxes} لاعب`);
+  }
+
+  // Unreadable boxes: counted as unknown, never guessed into a role.
+  {
+    const f = { t: 0, det: 1, boxes: [{ c: 0, s: 0.4, x: 5, y: 5, w: 6, h: 8 }, { c: 0, s: 0.4, x: 15, y: 5, w: 6, h: 8 }], kitColors: [null, null] };
+    const r = KC.classifyDetection([f]);
+    ok('unreadable boxes are reported unknown, not assigned a team',
+      r.stats.unknownBoxes === 2 && r.stats.playerBoxes === 0 && r.stats.refereeBoxes === 0,
+      `غير مقروء ${r.stats.unknownBoxes} · لاعبين ${r.stats.playerBoxes}`);
+  }
+
+  // The referee must not become a tracking seed (he would sit in every average).
+  {
+    const mk = (roles) => ({
+      video: { w: 640 },
+      frames: [{
+        t: 0, det: 1,
+        boxes: [
+          { c: 0, s: 0.9, x: 10, y: 10, w: 30, h: 60 },
+          { c: 0, s: 0.9, x: 60, y: 10, w: 30, h: 60 },
+          { c: 0, s: 0.9, x: 110, y: 10, w: 30, h: 60 },
+        ],
+        roles,
+      }],
+    });
+    const withRoles = PIPE.seedsFromDetection(mk(['teamA', 'referee', 'teamB']), 0, 960);
+    ok('the referee is dropped from the tracking seeds',
+      withRoles.seeds.length === 2 && withRoles.droppedRefs === 1, `بذور ${withRoles.seeds.length} · حكام مشالين ${withRoles.droppedRefs}`);
+    const noRoles = PIPE.seedsFromDetection(mk(undefined), 0, 960);
+    ok('without a kit verdict every person box is still a seed', noRoles.seeds.length === 3 && noRoles.droppedRefs === 0, `بذور ${noRoles.seeds.length}`);
+  }
 }
 
 /* ---------- summary ---------- */
