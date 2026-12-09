@@ -11,7 +11,7 @@ import { estimateMotion } from './core/cammotion.js';
 import { Detector } from './core/yolo.js';
 import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
-import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire } from './core/playertrack.js';
+import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire, shirtBlobs, mergeBlobs } from './core/playertrack.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
 import { shotXg, xgNote, xgTotal, SHOT_TYPES } from './core/xg.js';
 
@@ -777,6 +777,7 @@ export const video = {
       ptRun = { stop: false };
       const total = Math.round(dur * fps);
       let vel = { x: 0, y: 0 }, prevExt = ext0, lostRun = 0, lost = 0, firstLost = null, conf = 0;
+      let mergedHold = false;
       let unsure = 0, sinceGap = null, lastWasLost = false, reacq = 0, pendingRefind = null;
       const steps = [];
       let prevFrame = { data: f0.rgba, width: f0.w, height: f0.h };
@@ -791,7 +792,14 @@ export const video = {
         const shift = mv?.ok ? { dx: mv.dx, dy: mv.dy } : null;
         prevFrame = { data: f.rgba, width: f.w, height: f.h };
         const pred = { x: box.x + box.w / 2 + vel.x, y: box.y + box.h / 2 + vel.y };
+        // Two team-mates in the same kit crossing make one wide blob. The extent
+        // measured inside the search window cannot see that, so the whole frame
+        // is scanned: while he is inside such a blob the identity is unknown and
+        // the box holds where he was instead of sliding onto the other man.
+        const mergedBlob = mergeBlobs(shirtBlobs(colorMask(f.rgba, f.w, f.h, key), f.w, f.h), box, prevExt);
+        mergedHold = !!mergedBlob;
         const r = trackColorStep(f.rgba, f.w, f.h, box, key, { pred, refScore, vel, prevExtent: prevExt });
+        if (mergedHold) { r.lost = true; r.reason = 'merged'; }
         if (!r.lost) {
           const dx = r.cx - (box.x + box.w / 2), dy = r.cy - (box.y + box.h / 2);
           vel = { x: 0.6 * vel.x + 0.4 * dx, y: 0.6 * vel.y + 0.4 * dy };
@@ -811,13 +819,13 @@ export const video = {
           // Keep the direction he was running: the re-find needs it to tell him
           // from a team-mate in the same kit who is nearer but behind him.
           const velBefore = { ...vel };
-          vel = { x: 0, y: 0 };
+          if (!mergedHold) vel = { x: 0, y: 0 };
           // He is gone from the window around where he was. Before calling the
           // identity lost, look for the same shirt anywhere in the frame: the
           // gate (density + depth) decides, and the frames right after a
           // re-find are marked uncertain because a team-mate swap is possible.
           const mask = colorMask(f.rgba, f.w, f.h, key);
-          const back = reacquire(mask, f.w, f.h, {
+          const back = mergedHold ? null : reacquire(mask, f.w, f.h, {
             refScore, prevExtent: prevExt,
             last: { x: box.x + box.w / 2, y: box.y + box.h / 2 },
             // How far he could plausibly have moved while out of sight. The
