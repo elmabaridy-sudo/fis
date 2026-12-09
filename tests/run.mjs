@@ -765,6 +765,32 @@ import * as TM from '../js/core/trackmerge.js';
   const rec = EE.detectDefensiveActions(recoveryFrames, D, { attackDir: 1, players: [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }] });
   ok('a change far from the passer is a recovery, not a tackle', rec.some(e => e.type === 'recovery') && !rec.some(e => e.type === 'tackle'), JSON.stringify(rec.map(e => e.type)));
 
+  const duelFrames = [
+    { t: 0, pos: { a1: [50, 34, 0.9], b1: [50.8, 34, 0.9] }, ball: [50.4, 34, 0.9] },
+    { t: 0.5, pos: { a1: [50, 34, 0.9], b1: [50.8, 34, 0.9] }, ball: [50.4, 34, 0.9] },
+    { t: 1.0, pos: { a1: [50, 34, 0.9], b1: [50.8, 34, 0.9] }, ball: [50.8, 34, 0.9] },
+    { t: 1.5, pos: { a1: [50, 34, 0.9], b1: [50.8, 34, 0.9] }, ball: [50.9, 34, 0.9] },
+  ];
+  const duelArgs = { attackDir: 1, players: [{ id: 'a1', team: 'A' }, { id: 'b1', team: 'B' }] };
+  const duel = EE.detectDuels(duelFrames, D, duelArgs);
+  ok('a contested ball between two opponents is a duel', duel.length === 1 && duel[0].type === 'duel', JSON.stringify(duel.map(e => e.type)));
+  ok('the duel goes to the team that came out with the ball', duel[0]?.team === 'B' && duel[0]?.playerId === 'b1', JSON.stringify(duel[0] && { team: duel[0].team, pid: duel[0].playerId }));
+  ok('the duel records how long it lasted and how close they were', duel[0]?.seconds >= 1 && duel[0]?.sep <= 0.9, JSON.stringify(duel[0] && { s: duel[0].seconds, sep: duel[0].sep }));
+  ok('the duel never claims a heading it cannot measure', /الارتفاع مش مقاس/.test(duel[0]?.evidence ?? ''), duel[0]?.evidence);
+
+  const spreadFrames = duelFrames.map(f => ({ ...f, pos: { a1: [50, 34, 0.9], b1: [58, 34, 0.9] } }));
+  ok('two opponents eight metres apart are not duelling', EE.detectDuels(spreadFrames, D, duelArgs).length === 0);
+
+  const ballAway = duelFrames.map(f => ({ ...f, ball: [60, 34, 0.9] }));
+  ok('a ball nowhere near them is not a duel', EE.detectDuels(ballAway, D, duelArgs).length === 0);
+
+  const blink = [
+    { t: 0, pos: { a1: [50, 34, 0.9], b1: [50.8, 34, 0.9] }, ball: [50.4, 34, 0.9] },
+    { t: 0.5, pos: { a1: [50, 34, 0.9], b1: [58, 34, 0.9] }, ball: [50.4, 34, 0.9] },
+    { t: 1.0, pos: { a1: [50, 34, 0.9], b1: [58, 34, 0.9] }, ball: [50.4, 34, 0.9] },
+  ];
+  ok('one frame of contact is not a duel', EE.detectDuels(blink, D, duelArgs).length === 0);
+
   const chanceEvents = [
     { type: 'pass', t: 10, team: 'A', evidence: 'تمريرة' },
     { type: 'shot', t: 16, team: 'A', x: 95, y: 34 },
@@ -1842,9 +1868,11 @@ import * as TM from '../js/core/trackmerge.js';
 }
 
 /* ---------- summary ---------- */
-const failed = results.filter(r => r[0] === 'FAIL');
+// `--all` prints every assertion with the number it measured, so a claim in the
+// status table can point at the exact line that produced it.
+const all = process.argv.includes('--all');
 for (const [st, name, detail] of results) {
-  if (st === 'FAIL') console.log(`✗ ${name}${detail ? ' — ' + detail : ''}`);
+  if (st === 'FAIL' || all) console.log(`${st === 'FAIL' ? '✗' : '✓'} ${name}${detail ? ' — ' + detail : ''}`);
 }
 console.log(`\n${pass} passed, ${fail} failed of ${pass + fail}`);
 process.exit(fail ? 1 : 0);
