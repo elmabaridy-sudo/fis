@@ -1976,6 +1976,19 @@ import * as PIPE from '../js/pipeline.js';
     ok('a single-kit clip still counts its players', r.stats.playerBoxes === 12, `${r.stats.playerBoxes} لاعب`);
   }
 
+  // A dim, saturated kit is dark but not neutral: it must not become a referee.
+  {
+    const DIMRED = [60, 20, 20];
+    const f = frame(0, [...rep(RED, 10), ...rep(BLUE, 11), DIMRED]);
+    const r = KC.classifyDetection([f]);
+    const c = KC.classifyPerson(f.kitColors[21], r.centroids);
+    ok('a dim red kit is not called a referee (dark is not enough, it must be neutral)',
+      r.stats.refereeBoxes === 0 && c.role !== 'referee', `حكام ${r.stats.refereeBoxes} · ${c.role} · ${c.reason}`);
+    ok('a neutral black kit still is (the rule still fires the right way)',
+      KC.isDarkKit({ r: 22, g: 22, b: 24 }) === true && KC.isDarkKit({ r: 60, g: 20, b: 20 }) === false,
+      `أسود ${KC.isDarkKit({ r: 22, g: 22, b: 24 })} · أحمر غامق ${KC.isDarkKit({ r: 60, g: 20, b: 20 })}`);
+  }
+
   // Unreadable boxes: counted as unknown, never guessed into a role.
   {
     const f = { t: 0, det: 1, boxes: [{ c: 0, s: 0.4, x: 5, y: 5, w: 6, h: 8 }, { c: 0, s: 0.4, x: 15, y: 5, w: 6, h: 8 }], kitColors: [null, null] };
