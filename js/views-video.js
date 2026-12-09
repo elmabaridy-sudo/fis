@@ -288,7 +288,7 @@ export const video = {
           <button class="btn small danger" id="ptStop" style="display:none">إيقاف</button>
         </div>
         <p class="small" id="ptStatus">لسه مفيش لاعب متحدد.</p>
-        <button class="btn small" id="ptContinue" style="display:none;margin-top:6px">كمّل من هنا على نفس اللاعب</button>
+        <button class="btn small" id="ptContinue" style="margin-top:6px">كمّل من هنا على نفس اللاعب</button>
         <p class="muted small" style="margin-top:4px">الخطوة دي بتحتاج معايرة الملعب عشان تحوّل الحركة لمترات؛ من غير معايرة بتقيس المسار بالبكسل بس.</p>
         ${state.calib ? '' : '<p class="warnbox" style="margin-top:8px">التتبع يحتاج معايرة أولًا لتحويل المواضع إلى أمتار.</p>'}
         ${state.track ? `<p class="okbox" style="margin-top:8px">يوجد تتبع محفوظ: ${state.track.frames.length} إطار · ${state.track.players.length} هوية · ${timeFmt(state.track.frames.at(-1)?.t ?? 0)}</p>` : ''}
@@ -872,6 +872,9 @@ export const video = {
       for (let y = box.y; y < box.y + box.h; y++) for (let x = box.x; x < box.x + box.w; x++) if (m0[y * f0.w + x]) c0++;
       const refScore = c0 / (box.w * box.h);
       const H = state.calib?.H ?? null;
+      // #47: tapping four corners is not a calibration until it is saved, and a run with
+      // no saved H silently loses the metres. Say it once, where the run starts.
+      if (!H && calibPts.length === 4) toast('المعايرة مش متحفظة — دوس «حفظ المعايرة» عشان المسافة تتحسب بالمتر', 'warn', 4000);
       const ov = syncOverlay(root, videoEl);
       const oc = ov?.getContext('2d');
       const kx = ov ? ov.width / f0.w : 1, ky = ov ? ov.height / f0.h : 1;
@@ -962,11 +965,9 @@ export const video = {
         }
       }
       ptContinue = false;
-      const contBtn = $('#ptContinue', root);
-      // Offered after any run that has a calibration, not only after a loss: the
-      // analyst may want to extend the path from a later moment, and the same button
-      // is the way back from a lost identity.
-      if (contBtn) contBtn.style.display = (H && ptLastPid) ? '' : 'none';
+      // #47: this button used to appear only after a run that had a saved calibration,
+      // so a screen with four tapped corners and no button read as broken. It is on the
+      // screen from the start now, and it names what is missing when it is pressed.
       // #35: the team's centre line over the clip, drawn on the video itself.
       const cl = centreLine(state.shape?.series ?? []);
       let ribbonTxt = '';
@@ -1033,7 +1034,22 @@ export const video = {
     });
     $('#ptStop', root)?.addEventListener('click', () => { if (ptRun) ptRun.stop = true; });
     $('#ptContinue', root)?.addEventListener('click', async () => {
-      if (ptRun) return;
+      if (ptRun) {
+        const why = 'فيه تتبع شغال دلوقتي — استنى يخلص أو دوس «إيقاف».';
+        ptStatus(why, 'bad'); toast(why, 'warn', 4000); return;
+      }
+      // #47: two things can be missing here, and each one is named instead of the
+      // button doing nothing.
+      if (!state.calib?.H) {
+        ptStatus('محتاج معايرة محفوظة الأول: عاير ٤ أركان، وبعدها دوس «حفظ المعايرة». بعد كده الزرار ده بيكمّل المسار على نفس اللاعب.', 'bad');
+        return;
+      }
+      const lastPid = ptLastPid || (state.track?.players ?? []).at(-1)?.id || null;
+      if (!lastPid) {
+        ptStatus('لسه مفيش مسار: دوس على اللاعب في الفيديو. بعد أول تتبع، الزرار ده بيكمّل عليه بنفس الهوية.', 'bad');
+        return;
+      }
+      ptLastPid = lastPid;
       ptContinue = true;
       // Land on the first frame after the last one that was tracked, so the new tap
       // starts where the identity was lost instead of an arbitrary place.
