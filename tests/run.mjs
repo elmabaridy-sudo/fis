@@ -93,6 +93,31 @@ import * as PIPE from '../js/pipeline.js';
   ok('preset ids are unique', new Set(P.calibrationPresets().map(p => p.id)).size === P.calibrationPresets().length);
 }
 
+/* ---------- 2a2. what came of each set piece ---------- */
+{
+  const SP = await import('../js/core/setpiece.js');
+  const ev = (t, type, team = 'A', status = 'confirmed') => ({ t, type, team, status });
+
+  const linked = SP.setPieceOutcomes([ev(10, 'corner'), ev(14, 'shot')]);
+  ok('a corner followed by a shot links to it', linked.rows[0].outcome === 'shot' && linked.rows[0].gap === 4, JSON.stringify(linked.rows[0]));
+  ok('the summary counts the set pieces that produced a shot', linked.withShot === 1 && linked.share === 100, `${linked.withShot}/${linked.total}`);
+
+  ok('a shot 20 s later is outside the window and is not counted',
+    SP.setPieceOutcomes([ev(10, 'corner'), ev(30, 'shot')]).rows[0].outcome === null);
+  ok('a shot by the opponent is not the set piece outcome',
+    SP.setPieceOutcomes([ev(10, 'corner', 'A'), ev(12, 'shot', 'B')]).rows[0].outcome === null);
+  ok('a shot before the set piece never counts',
+    SP.setPieceOutcomes([ev(10, 'corner'), ev(6, 'shot')]).rows[0].outcome === null);
+  ok('a goal inside the window is reported as a goal',
+    SP.setPieceOutcomes([ev(10, 'corner'), ev(15, 'goal')]).rows[0].outcome === 'goal');
+  ok('a rejected set piece is left out entirely',
+    SP.setPieceOutcomes([ev(10, 'corner', 'A', 'rejected'), ev(12, 'shot')]).total === 0);
+  ok('no set pieces gives an honest empty result, not 0%',
+    SP.setPieceOutcomes([ev(12, 'shot')]).ok === false && SP.setPieceOutcomes([]).share === null);
+  ok('the window can be widened and the same events then link',
+    SP.setPieceOutcomes([ev(10, 'corner'), ev(30, 'shot')], { window: 25 }).rows[0].outcome === 'shot');
+}
+
 /* ---------- 2b. calibration round trip ---------- */
 {
   // Take a known homography, project the pitch model into image space, feed four
