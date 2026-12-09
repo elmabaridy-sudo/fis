@@ -1403,6 +1403,17 @@ import * as GT from '../js/core/groundtruth.js';
   ok('nothing asked for gives null', G.readAll(make(['#a']), null, []) === null);
 }
 
+/* ---------- the video screen must not paint before its drag state exists ---------- */
+{
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../js/views-video.js', import.meta.url), 'utf8');
+  const decl = src.indexOf('let dragIdx');
+  const firstPaint = src.indexOf('refreshTargets();');
+  ok('the calibration drag state is declared before the first paint that reads it',
+    decl > -1 && firstPaint > -1 && decl < firstPaint,
+    `decl ${decl} paint ${firstPaint}`);
+}
+
 /* ---------- what a JSON backup carries ---------- */
 {
   const DB = await import('../js/db.js');
