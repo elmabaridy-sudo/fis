@@ -121,3 +121,48 @@ export function labelCollisions(items, placed) {
 }
 
 export { overlapRect, rectCircle, clampRect };
+
+// Arabic-Indic digits for on-pitch labels. Latin digits next to a bracket inside
+// RTL text get reordered by bidi ("خط 1 (5)" reads as "(15)"), so the pitch
+// labels use digits that cannot reorder.
+const AR_DIGITS = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+
+export function arDigits(n) {
+  return String(n).replace(/[0-9]/g, d => AR_DIGITS[Number(d)]);
+}
+
+/**
+ * One marker per tracked player for the average-positions pitch. Built only
+ * from the track passed in, so switching from a 22-player track to an
+ * 11-player one cannot leave the opponent's markers behind.
+ * @param {Array} players [{id, team, label}]
+ * @param {Array} frames  track frames [{pos:{id:[x,y,conf]}}]
+ * @param {Object} avgPositions {id: {x,y}} averages already computed
+ * @param {Object} map {X, Y} pitch -> canvas
+ */
+export function markersFor(players, frames, avgPositions, map) {
+  const avgOf = (id) => {
+    const a = avgPositions?.[id];
+    if (a && Number.isFinite(a.x)) return a;
+    let sx = 0, sy = 0, n = 0;
+    for (const f of frames ?? []) {
+      const p = f.pos?.[id];
+      if (p && p[2] >= 0.3 && Number.isFinite(p[0])) { sx += p[0]; sy += p[1]; n++; }
+    }
+    return n ? { x: sx / n, y: sy / n } : null;
+  };
+  const out = [];
+  for (const [team, color] of [['A', 'rgba(57,217,138,.9)'], ['B', 'rgba(90,169,255,.9)']]) {
+    const ids = (players ?? []).filter(p => p.team === team).map(p => p.id);
+    ids.forEach((id, i) => {
+      const a = avgOf(id);
+      if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) return;
+      out.push({
+        id, team, color, num: arDigits(i + 1),
+        x: map.X(a.x), y: map.Y(a.y), r: 12,
+        label: players.find(p => p.id === id)?.label ?? id,
+      });
+    });
+  }
+  return out;
+}
