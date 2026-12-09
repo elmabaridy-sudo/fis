@@ -26,6 +26,14 @@ function requireTrack(msg = 'لا يوجد تتبع لهذه المباراة.')
     '<button class="btn" data-go="video">تحليل الفيديو</button>');
 }
 
+// A calibration that fits its own four points cannot report an error, so the only
+// number that can expose a wrong one is how much of the track lands off the pitch.
+export function calibBanner(share) {
+  const s = share ?? null;
+  if (!s || s.shareOutside == null || s.shareOutside <= 15) return '';
+  return `<p class="warnbox" style="margin-top:8px">المعايرة تبدو غلط: <b>${s.shareOutside}%</b> من مواضع التتبع خارج حدود الملعب (${s.outside} من ${s.total}) — الأرقام المكانية في الشاشة دي غير موثوقة. أعد رسم الأركان الأربعة من <a href="#/video">تحليل الفيديو</a>.</p>`;
+}
+
 /* ---------------- HEATMAPS ---------------- */
 const passWord = n => (n >= 3 && n <= 10 ? 'تمريرات' : 'تمريرة');
 
@@ -84,6 +92,7 @@ export const heat = {
             <option value="second" ${half === 'second' ? 'selected' : ''}>الشوط الثاني</option>
           </select>
         </div></div>
+      ${calibBanner(state.pitchShare)}
       <div class="card" style="margin-top:10px">
         <canvas id="heatCanvas" class="pitch" width="1050" height="680"></canvas>
         <div id="heatNote" class="muted" style="margin-top:8px;line-height:1.7"></div>
@@ -221,6 +230,7 @@ export const physical = {
 
     return `
       <div class="between"><h2>الأداء البدني</h2><span class="muted small">من إحداثيات الملعب · هامش الخطأ مذكور لكل لاعب</span></div>
+      ${calibBanner(state.pitchShare)}
       ${team ? `<div class="grid g4" style="margin-top:10px">
         ${kpi('متوسط المسافة', km(team.distance) + ' كم')}
         ${kpi('متوسط الانطلاقات', fmt(team.sprints))}
@@ -283,6 +293,7 @@ export const tactical = {
     const pr = phaseReport(state.track, dims());
     return `
       <div class="between"><h2>التحليل التكتيكي</h2><span class="muted small">${state.track.frames.length} إطار متتبع</span></div>
+      ${calibBanner(state.pitchShare)}
 
       <div class="grid g4" style="margin-top:10px">
         ${kpi('التشكيل التقديري', f?.ok ? f.shape : '—', f?.ok ? `${f.players ?? state.track.players.length} لاعب متتبع · ${f.note ?? ''}` : (f?.reason ?? ''))}
@@ -548,6 +559,7 @@ export const setpiece = {
     for (const e of sp) by[e.type] = (by[e.type] ?? 0) + 1;
     return `
       <div class="between"><h2>تحليل الكرات الثابتة</h2><span class="muted small">${sp.length} حالة مسجلة</span></div>
+      ${calibBanner(state.pitchShare)}
       <div class="grid g4" style="margin-top:10px">
         ${kpi('ركنيات', by.corner ?? 0)}${kpi('ركلات حرة', by.free_kick ?? 0)}
         ${kpi('رميات تماس', by.throw_in ?? 0)}${kpi('أهداف من ثابتة', goalsSP.length)}
