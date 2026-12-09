@@ -932,6 +932,12 @@ export const video = {
       // (0 non-transparent pixels) right after a run of 70 tracked frames. Draw it here, and
       // only after ptRun is cleared: redrawAtTime() refuses to paint while a run is live.
       ptRun = null;
+      // #42: the loop's last seek parks the video past the last tracked frame (7.9 s on an
+      // 8 s clip whose run ended at 6 s), and the follow draw refuses to paint outside the
+      // run so a box never sits on a frame it does not belong to. Result: a finished run with
+      // 70 tracked frames and an empty canvas (0 non-transparent pixels). Put the playhead
+      // back on the last frame we actually tracked, then draw.
+      try { await seek(videoEl, t0 + Math.max(0, steps.length - 1) / fps); } catch { /* keep the frame */ }
       redrawAtTime();
     }
     videoEl?.addEventListener('pointerdown', (e) => {
