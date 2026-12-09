@@ -240,6 +240,7 @@ export function kmeans1d(values, k, iters = 30) {
 }
 
 // 2-means on 1-D values with a stability guard (used for kit-hue team split).
+// unused — kept for future integration, see docs/DEAD-CODE-AUDIT.md
 export function splitTwo(values) {
   if (values.length < 4) return { ok: false, reason: 'بيانات قليلة' };
   const { centers, assign } = kmeans1d(values, 2);
