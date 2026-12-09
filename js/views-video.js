@@ -11,6 +11,8 @@ import { estimateMotion } from './core/cammotion.js';
 import { Detector } from './core/yolo.js';
 import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
+import { centreLine, ribbonSegments } from './core/overlay.js';
+import { clipWindows } from './core/highlights.js';
 import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire, shirtBlobs, mergeBlobs, restoreBeforeMerge, keyCoverage, arrowHeads, pathStats } from './core/playertrack.js';
 import { createRun, stepRun, finishRun } from './core/trackrun.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
@@ -853,10 +855,36 @@ export const video = {
       const ps = pathStats(steps);
       const pathTxt = ps.ratio == null ? ''
         : ` · المسار ${ps.ratio}× إزاحته` + (ps.ratio > 2.5 ? ' — مسار غير موثوق' : '');
+      // #35: the team's centre line over the clip, drawn on the video itself.
+      const cl = centreLine(state.shape?.series ?? []);
+      let ribbonTxt = '';
+      if (oc && cl.ok) {
+        const rb = ribbonSegments(cl.samples, H);
+        if (rb.ok) {
+          oc.save();
+          oc.lineWidth = 2; oc.strokeStyle = 'rgba(255,196,61,0.8)';
+          for (const sg of rb.segments) {
+            oc.beginPath(); oc.moveTo(sg.x1 * kx, sg.y1 * ky); oc.lineTo(sg.x2 * kx, sg.y2 * ky); oc.stroke();
+          }
+          const Hinv = invert3(H);
+          if (Hinv) {
+            oc.beginPath(); oc.strokeStyle = 'rgba(255,196,61,0.4)'; oc.lineWidth = 1;
+            cl.samples.forEach((s2, i) => {
+              const p = applyH(Hinv, { x: s2.x, y: (s2.yMin + s2.yMax) / 2 });
+              if (!p) return;
+              if (i) oc.lineTo(p.x * kx, p.y * ky); else oc.moveTo(p.x * kx, p.y * ky);
+            });
+            oc.stroke();
+          }
+          oc.restore();
+          ribbonTxt = ` · خط التمركز اترسم على الفيديو من ${cl.n} إطار (اتحرك ${cl.spread} م على العمق)`;
+        } else ribbonTxt = ` · خط التمركز: ${rb.reason}`;
+      } else if (!cl.ok) ribbonTxt = ` · ${cl.reason}`;
       ptStatus(`اتتبع ${(conf / fps).toFixed(1)} ثانية · واثق ${conf} إطار · ضاع ${lost} إطار`
         + (firstLostT ? ` · أول فقد عند الثانية ${firstLostT}` : ' · مفيش فقد')
         + ` · المسافة ${metres}`
         + pathTxt
+        + ribbonTxt
         + (reacq ? ` · لقيت الهوية تاني ${reacq} مرة بعد ما ضاعت` : ''),
         (lost > conf || (dist.uncertainSeconds ?? 0) >= 0.5 || (ps.ratio ?? 0) > 2.5) ? 'bad' : 'ok');
       if (stopBtn) stopBtn.style.display = 'none';
@@ -1209,6 +1237,7 @@ export const events = {
           </div>`).join('')}
         <div class="row" style="margin-top:10px">
           <button class="btn small ghost" id="derive">استخراج مرشحين من التتبع</button>
+          <button class="btn small ghost" id="autoClips">مقاطع تلقائية من الأحداث</button>
           <span class="muted small">المرشحون لا يُحتسبون في الأرقام قبل تأكيدك.</span>
         </div>
       </div>
@@ -1338,6 +1367,47 @@ export const events = {
       await db.del('events', b.dataset.del); await reload();
     }));
     $$('[data-seek]', root).forEach(b => b.addEventListener('click', () => { if (v) { v.currentTime = Number(b.dataset.seek); v.play(); } }));
+
+    $('#autoClips', root)?.addEventListener('click', async () => {
+      const dur = Number.isFinite(v?.duration) ? v.duration : 0;
+      const res = clipWindows(state.events, { duration: dur, before: 5, after: 5 });
+      if (!res.ok) { toast(res.reason, 'warn', 6000); return; }
+      if (!clipSupported()) { toast('المتصفح ده مش بيدعم تسجيل الكليب', 'err', 6000); return; }
+      if (!(await allow('reports.export', 'تصدير المقاطع'))) return;
+      const m = modal({
+        title: `مقاطع تلقائية: ${res.count} مقطع`,
+        body: `<p class="small">اتحسبت من ${state.events.filter(e => e.status !== 'rejected').length} حدث عندك،
+            إجمالي ${res.totalSeconds} ثانية. كل مقطع ٥ ثواني قبل الحدث و٥ بعده${res.merged ? `، و${res.merged} حدث متقارب اتدمجوا مع اللي قبلهم` : ''}.</p>
+          <ul class="small" style="line-height:1.9">${res.windows.map((w, i) =>
+            `<li>${i + 1}. ${timeFmt(w.start)} → ${timeFmt(w.end)} · ${EVENT_TYPES[w.type]?.name ?? w.type}</li>`).join('')}</ul>
+          <p class="small" id="acState">جاهز — التسجيل بياخد وقت المقاطع نفسها، سيب الشاشة مفتوحة.</p>`,
+        actions: [{
+          label: 'صدّر كل المقاطع', kind: '',
+          onClick: async () => {
+            const st = $('#acState', m.box);
+            let done = 0;
+            for (const w of res.windows) {
+              st.textContent = `جارٍ تسجيل المقطع ${done + 1} من ${res.windows.length}…`;
+              try {
+                const r = await exportClip({
+                  video: v, from: w.start, to: w.end,
+                  onProgress: p => { st.textContent = `المقطع ${done + 1}/${res.windows.length} · ${timeFmt(p.t)} / ${timeFmt(p.total)}`; },
+                });
+                download(`fis-highlight-${String(done + 1).padStart(2, '0')}-${timeFmt(w.start).replace(':', 'm')}.webm`, r.blob, r.mime);
+                done++;
+              } catch (err) {
+                st.textContent = `فشل المقطع ${done + 1}: ${err.message}`;
+                toast(err.message, 'err', 7000);
+                return false;
+              }
+            }
+            await db.audit('محلل', 'مقاطع تلقائية', `${done} مقطع من ${res.windows.length}`);
+            toast(`اتصدّر ${done} مقطع تلقائي`, 'ok', 5000);
+            return true;
+          },
+        }],
+      });
+    });
 
     $$('[data-clip]', root).forEach(b => b.addEventListener('click', () => {
       const t = Number(b.dataset.clip) || 0;
