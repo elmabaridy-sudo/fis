@@ -306,8 +306,91 @@ export function drawEndCard(ctx, w, h, card) {
   for (const row of rows) {
     y += platedLine(ctx, row, w, y, f.row, INK, { align: 'center' }) + Math.round(f.row * 0.35);
   }
+  // The moving part: bars that grow with the outro's own progress. When no bars
+  // are passed the card is exactly what it was before.
+  const bars = (card?.bars ?? []).filter(b => b && Number.isFinite(b.frac) && b.frac > 0);
+  if (bars.length) {
+    drawAnimatedChart(ctx, w, h, { bars, progress: card.progress, top: y + Math.round(f.row * 0.4) });
+  }
   return true;
 }
+
+/* ---------- animated bars (#37) ----------
+ * A chart that moves: every bar grows with the clip's own progress instead of
+ * being a still picture. Bar lengths are fractions of the largest value, every
+ * block stays inside the 5% safe margin, and a row with no finite value is
+ * dropped rather than drawn as zero.
+ */
+export function chartRows(items, { max = 5 } = {}) {
+  const rows = [];
+  for (const it of items ?? []) {
+    const v = Number(it?.value);
+    const label = String(it?.label ?? '').trim();
+    if (!label || !Number.isFinite(v) || v <= 0) continue;
+    rows.push({ label, value: v, unit: String(it?.unit ?? '').trim() });
+  }
+  rows.sort((a, b) => b.value - a.value);
+  const top = rows.slice(0, Math.max(1, max));
+  const mx = top.length ? top[0].value : 0;
+  return top.map(r => ({ ...r, frac: mx > 0 ? r.value / mx : 0 }));
+}
+
+export function chartFonts(w) {
+  const floor = minFont(w);
+  return {
+    title: Math.max(24, Math.round(w * 0.036)),
+    label: Math.max(floor, Math.round(w * 0.030)),
+    value: Math.max(floor, Math.round(w * 0.028)),
+  };
+}
+
+// Returns how many bars it drew (0 = nothing drawn, so the caller can say so).
+export function drawAnimatedChart(ctx, w, h, opts = {}) {
+  const rows = (opts.bars ?? []).filter(r => r && Number.isFinite(r.frac) && r.frac > 0);
+  if (!rows.length) return 0;
+  const f = chartFonts(w);
+  const safe = safeMargin(w);
+  const p = Math.min(1, Math.max(0, Number(opts.progress ?? 1) || 0));
+  const gap = Math.round(w * 0.02);
+  const valueBand = Math.round(w * 0.16);      // room for the number on the left
+  const barLeft = safe + valueBand;
+  const barRight = w - safe;
+  const area = Math.max(0, barRight - barLeft);
+  let y = Number.isFinite(opts.top) ? opts.top : Math.round(h * 0.5);
+
+  const title = String(opts.title ?? '').trim();
+  if (title) y += platedLine(ctx, title, w, y, f.title, ACCENT, { align: 'right', bold: true }) + Math.round(f.title * 0.4);
+
+  const rowH = Math.max(f.label + Math.round(f.label * 0.55), Math.round(h * 0.085));
+  const barH = Math.max(10, Math.round(rowH * 0.34));
+  let drawn = 0;
+  for (const r of rows) {
+    if (y + rowH > h - safeMargin(h)) break;
+    const label = String(r.label ?? '');
+    if (typeof ctx.font === 'string') ctx.font = `${Math.round(f.label)}px sans-serif`;
+    const labelW = Math.min(inkWidth(ctx, label, f.label), Math.round(w * 0.34));
+    // track: shows where the bar will reach before it grows
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.globalAlpha = 1;
+    ctx.fillRect(barLeft, Math.round(y + f.label * 0.55), area, barH);
+    const bw = Math.round(area * r.frac * p);
+    if (bw > 0) {
+      ctx.fillStyle = ACCENT;
+      ctx.fillRect(barRight - bw, Math.round(y + f.label * 0.55), bw, barH);
+    }
+    write(ctx, label, w - safe - Math.min(labelW, w - safe - barLeft), y + f.label * 0.4, f.label, INK, 'right');
+    const valText = ltrIsolateIfNeeded(`${fmtNum(r.value)}${r.unit ? ' ' + r.unit : ''}`);
+    write(ctx, valText, safe, y + f.label * 0.4 + barH * 0.5, f.value, INK_SOFT, 'left');
+    drawn++;
+    y += rowH;
+  }
+  return drawn;
+}
+
+const fmtNum = v => {
+  const n = Math.round(v * 10) / 10;
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+};
 
 // The analysed team burned into the picture: a dot per tracked player plus the
 // recent trail of the highlighted one, all in canvas pixels.
