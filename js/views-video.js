@@ -11,7 +11,7 @@ import { estimateMotion } from './core/cammotion.js';
 import { Detector } from './core/yolo.js';
 import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
-import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire, shirtBlobs, mergeBlobs, restoreBeforeMerge, keyCoverage } from './core/playertrack.js';
+import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire, shirtBlobs, mergeBlobs, restoreBeforeMerge, keyCoverage, arrowHeads, pathStats } from './core/playertrack.js';
 import { createRun, stepRun, finishRun } from './core/trackrun.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
 import { shotXg, xgNote, xgTotal, SHOT_TYPES } from './core/xg.js';
@@ -30,6 +30,38 @@ export function fitRect(rect, videoW, videoH) {
   const scale = Math.min(w / vw, h / vh);
   const width = vw * scale, height = vh * scale;
   return { left: (w - width) / 2, top: (h - height) / 2, width, height, scale };
+}
+
+// One column per frame along the bottom of the frame: green = held with a
+// confident match, amber = unsure, red = lost, grey = nothing measured. The path
+// line skips lost frames, so this strip is where a gap stays visible.
+function drawFrameStrip(ctx, steps, width, height) {
+  if (!ctx || !steps || !steps.length) return;
+  const h = Math.max(4, Math.round(height * 0.012));
+  const y = height - h - 1;
+  const bw = width / steps.length;
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    ctx.fillStyle = s.lost ? '#ff5252' : (s.unsure ? '#f0b429' : (s.w > 0 ? '#3ddc97' : '#555'));
+    ctx.fillRect(i * bw, y, Math.max(1, bw), h);
+  }
+}
+
+// Direction arrows on a movement path. The trail says where a player went; the
+// heads say which way round he went, so a change of direction shows up as a
+// change in the arrows instead of being invisible.
+function drawTrailArrows(ctx, points, kx, ky) {
+  const heads = arrowHeads(points, { every: 6, size: 6 });
+  if (!heads.length) return;
+  ctx.fillStyle = 'rgba(61,220,151,0.9)';
+  for (const h of heads) {
+    ctx.beginPath();
+    ctx.moveTo(h.pts[0][0] * kx, h.pts[0][1] * ky);
+    ctx.lineTo(h.pts[1][0] * kx, h.pts[1][1] * ky);
+    ctx.lineTo(h.pts[2][0] * kx, h.pts[2][1] * ky);
+    ctx.closePath();
+    ctx.fill();
+  }
 }
 
 // Maps a tap on the video element to a point on the frame's canvas.
@@ -774,6 +806,7 @@ export const video = {
           oc.strokeStyle = 'rgba(61,220,151,0.55)'; oc.lineWidth = 2; oc.beginPath();
           trail.forEach((p, i) => { const X = p[0] * kx, Y = p[1] * ky; if (i === 0) oc.moveTo(X, Y); else oc.lineTo(X, Y); });
           oc.stroke();
+          drawTrailArrows(oc, trail, kx, ky);
         }
         oc.strokeStyle = state === 'lost' ? '#ff5252' : (state === 'unsure' ? '#f0b429' : '#3ddc97');
         oc.lineWidth = 2;
@@ -810,13 +843,21 @@ export const video = {
         : `${fmt(dist.metres, 1)} م`
           + (dist.gaps ? ` · ${dist.gaps} فجوة مش محسوبة` : '')
           + (dist.uncertainSeconds ? ` · ${fmt(dist.uncertainSeconds, 1)} ثانية غير مؤكدة` : '');
+      // Straightness of the path, shown so nobody reads a hop between two men in
+      // the same kit as movement. Over 2.5 the path is called unreliable in words,
+      // not just in a number.
+      const ps = pathStats(steps);
+      const pathTxt = ps.ratio == null ? ''
+        : ` · المسار ${ps.ratio}× إزاحته` + (ps.ratio > 2.5 ? ' — مسار غير موثوق' : '');
       ptStatus(`اتتبع ${(conf / fps).toFixed(1)} ثانية · واثق ${conf} إطار · ضاع ${lost} إطار`
         + (firstLostT ? ` · أول فقد عند الثانية ${firstLostT}` : ' · مفيش فقد')
         + ` · المسافة ${metres}`
+        + pathTxt
         + (reacq ? ` · لقيت الهوية تاني ${reacq} مرة بعد ما ضاعت` : ''),
-        (lost > conf || (dist.uncertainSeconds ?? 0) >= 0.5) ? 'bad' : 'ok');
+        (lost > conf || (dist.uncertainSeconds ?? 0) >= 0.5 || (ps.ratio ?? 0) > 2.5) ? 'bad' : 'ok');
       if (stopBtn) stopBtn.style.display = 'none';
       ptSteps = steps; ptT0 = t0; ptFps = fps; ptKx = kx; ptKy = ky;
+      if (oc) drawFrameStrip(oc, steps, ov.width, ov.height);
       ptRun = null;
     }
     videoEl?.addEventListener('pointerdown', (e) => {
@@ -845,7 +886,9 @@ export const video = {
         oc2.strokeStyle = 'rgba(61,220,151,0.55)'; oc2.lineWidth = 2; oc2.beginPath();
         pts.forEach((p, k) => { const X = p[0] * ptKx, Y = p[1] * ptKy; if (k === 0) oc2.moveTo(X, Y); else oc2.lineTo(X, Y); });
         oc2.stroke();
+        drawTrailArrows(oc2, pts, ptKx, ptKy);
       }
+      drawFrameStrip(oc2, ptSteps, ov.width, ov.height);
       const st = ptSteps[i];
       if (!st || !st.w) return;
       oc2.strokeStyle = st.lost ? '#ff5252' : (st.unsure ? '#f0b429' : '#3ddc97');
