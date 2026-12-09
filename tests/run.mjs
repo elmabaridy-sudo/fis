@@ -32,6 +32,7 @@ import * as EH from '../js/core/eventheat.js';
 import * as PT from '../js/core/playertrack.js';
 import * as QC from '../js/core/qcheck.js';
 import * as GT from '../js/core/groundtruth.js';
+import * as LOAD from '../js/core/load.js';
 
 /* ---------- 1. math ---------- */
 {
@@ -1486,6 +1487,56 @@ import * as GT from '../js/core/groundtruth.js';
     eFull ? eFull.message : `html ${out.innerHTML.length} chars`);
 
   ST.state.players = saved.players; ST.state.events = saved.events; ST.state.physical = saved.physical;
+}
+
+/* ---------- peak acceleration, load estimate, formation geometry ---------- */
+{
+  // 25 fps: 0 -> 5 m/s over 1 s, hold 0.5 s, 5 -> 0 over 1 s. The acceleration
+  // is known exactly, so the reported peak must match it.
+  const fps = 25, frames = [];
+  let x = 0;
+  for (let i = 0; i <= 62; i++) {
+    const t = i / fps;
+    const v = t <= 1 ? 5 * t : t <= 1.5 ? 5 : t <= 2.5 ? 5 - 5 * (t - 1.5) : 0;
+    if (i > 0) x += v / fps;
+    frames.push({ t, pos: { p1: [x, 34, 0.9] } });
+  }
+  const players = [{ id: 'p1', team: 'A', label: 'أ' }];
+  const ph = MET.computePhysical(MET.buildTrack({ frames, players, fps }), { calibRms: 0.5 });
+  const p = ph.perPlayer.p1;
+  near('peak acceleration is reported in m/s²', p.peakAccel, 5, 0.9, ' m/s²');
+  near('peak deceleration is reported negative in m/s²', p.peakDecel, -5, 0.9, ' m/s²');
+
+  // Wrong case: constant speed must not invent a peak.
+  const flat = [];
+  for (let i = 0; i <= 50; i++) flat.push({ t: i / fps, pos: { p1: [i * (5 / fps), 34, 0.9] } });
+  const phf = MET.computePhysical(MET.buildTrack({ frames: flat, players, fps }), { calibRms: 0.5 });
+  ok('a constant-speed run reports no acceleration peak',
+    Math.abs(phf.perPlayer.p1.peakAccel) < 0.5 && Math.abs(phf.perPlayer.p1.peakDecel) < 0.5,
+    `accel ${phf.perPlayer.p1.peakAccel} decel ${phf.perPlayer.p1.peakDecel}`);
+
+  const bands = { walk: 400, jog: 300, run: 200, hsr: 100, sprint: 0 };
+  const L = LOAD.loadEstimate({ distanceByBand: bands, weightKg: 75 });
+  ok('load estimate returns a number when the weight is known', L.ok === true && L.kcal > 0, JSON.stringify(L.mins ?? {}));
+  near('mechanical work follows 1.036 kcal per kg per km', L.kcal, Math.round(1.036 * 75 * 1.0), 1, ' kcal');
+  const L2 = LOAD.loadEstimate({ distanceByBand: bands, weightKg: 90 });
+  ok('a heavier athlete at the same distance carries more load', L2.kcal > L.kcal && L2.tl > L.tl, `${L.kcal} -> ${L2.kcal} kcal`);
+  const L0 = LOAD.loadEstimate({ distanceByBand: bands, weightKg: null });
+  ok('load refuses to invent a number without a weight', L0.ok === false && /الوزن/.test(L0.reason), L0.reason);
+  const Lz = LOAD.loadEstimate({ distanceByBand: {}, weightKg: 75 });
+  ok('load refuses when there is no distance', Lz.ok === false, Lz.reason);
+
+  const avg = {};
+  let k = 0;
+  for (const ax of [20, 50, 80]) for (const ay of [15, 34, 55]) avg['p' + (++k)] = { x: ax, y: ay };
+  const form = TAC.estimateFormation(Object.entries(avg).map(([id, a]) => ({ id, avg: a })), { length: 105, width: 68 }, 'right');
+  const g = TAC.formationGeometry(form, avg);
+  ok('formation geometry draws one line per estimated row', g.ok && g.lines.length === 3, JSON.stringify(g.counts));
+  ok('each drawn line holds exactly its own row of players', g.counts.every(c => c === 3), JSON.stringify(g.counts));
+  ok('players inside a drawn line are ordered across the pitch',
+    g.lines.every(l => l.every((q, i) => i === 0 || l[i - 1].y <= q.y)));
+  const none = TAC.formationGeometry({ ok: false }, {});
+  ok('no formation gives a reason instead of a fake shape', none.ok === false && !!none.reason, none.reason);
 }
 
 /* ---------- summary ---------- */
