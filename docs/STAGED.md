@@ -136,3 +136,83 @@ The screen states that limitation instead of implying real multi-user security.
 `js/views-video.js` used `EVENT_TYPES` without importing it, so the events screen threw
 `ReferenceError: EVENT_TYPES is not defined` and rendered nothing. Fixed by importing it from
 `js/events.js`. This was caught by the end-to-end run in headless Chrome, not by the unit tests.
+
+## Pitch line detection — gradient path (local only, not deployed)
+
+Date: 2026-12-08. File: `js/core/pitchdetect.js` (local, not pushed to the repo).
+
+Why: the colour path (`turfMask` + `lineMask` + `thinWhiteOnly`) was measured on the
+CC0 clip and failed. On a real frame the "white on green" mask covered 18-32% of the
+picture as one blob (fog + floodlights), so the 4/24 frames that passed were false
+positives coming from the turf gate, not from line detection.
+
+What was added:
+- `sobelEdges(img, {minMag})` — gradient magnitude edges; a marking is an intensity
+  step even when the surface is washed out.
+- `turfAlongSegment(turf, w, h, seg, {offset})` — fraction of a segment with turf on
+  both sides; rejects advertising boards, crowd edges, net.
+- `detectPitchLinesGradient(img, opts)` — edges → Hough → segments → refit → merge →
+  turf test → vanishing point. Returns turfShare, edgeShare, lines, segments, onTurf, vp,
+  and quality {strongLines, longSegments, onTurfSegments, longest, usable, ms}.
+- `refineSegment` — least-squares refit over the supporting edge pixels; fixes the
+  1-degree Hough quantisation that shifted a long line 5-10 px off the paint.
+- `mergeSegments` — collapses duplicates of the same marking.
+- `estimateVanishingPoint(segments)` — pairwise intersections, densest cell vote.
+
+Measured (CC0 Latvia-Gibraltar clip, 24 frames, 1280x720):
+- The refined segment lands on a real painted marking (verified visually on the frame
+  at 5.66 s, zoomed crop `/downloads/grad2-566-zoom.png`).
+- Segments per frame: 0-6; onTurf segments: 0-1. Frames passing the current gate: 0/24.
+- Vanishing point with one line is noise (e.g. 2122,151 with 1 vote). It needs at least
+  two non-parallel pitch lines, which this clip does not give.
+
+State: not usable for calibration, not wired into the UI, not deployed. Manual 4-point
+calibration stays the official path in the app.
+Next: two-family grouping → VP with >=2 lines per family → pitch model fit (105x68)
+→ homography suggestion the analyst confirms.
+
+## Test harness note (2026-12-08)
+
+The plain `python3 -m http.server` does not answer HTTP Range requests, and Chrome will not
+seek inside a video served that way: every `currentTime` renders the same decoded frame.
+That silently produced false results (motion estimator returning 0, tracker standing still),
+so any browser test that seeks video must be served by a Range-capable server. The scratch
+server used here lives at `/tmp/rangeserver.py` (port 8138, serves `/downloads/fis`, returns
+206 with `Content-Range`). GitHub Pages supports Range, so the deployed app is unaffected.
+
+## Ground truth for video tests (2026-12-08)
+
+Any ffmpeg filter that runs *before* the fps filter sees the input frame counter, not the
+output one. A crop driven by `x='200+3*n'` followed by `fps=10` on a 25 fps looped image
+therefore moves 7.5 px per output frame, not 3. Measure ground truth on the final output
+(`ffprobe` frame count / duration, or a direct frame-to-frame match), never on the input
+expression. Getting this wrong made a correct motion estimate look like a bug.
+
+## State at end of 2026-12-08 run (not shipped)
+
+Live site: `fis-v1.4.2`. Nothing from this run is pushed.
+
+Built and tested locally (151 unit tests pass):
+- `js/core/cammotion.js` - shift estimation with three guards, all returning `ok:false` plus a
+  written reason: low gain, ambiguous rivals (two local minima with close cost and different
+  position), and self-similarity (the frame matches itself at the chosen shift, i.e. the
+  "motion" is a texture period). `CAMMOTION_VERSION` is a plain version tag and **nothing reads
+  it**: the earlier note here said a test proves which build is running, and that was wrong —
+  the dead-code audit (docs/DEAD-CODE-AUDIT.md, 2026-12-09) counted zero references to it.
+- `js/pipeline.js` - accumulates the shift, subtracts it before image->metres, adds a
+  two-step consistency guard, and centres the tracker search on the estimated camera motion.
+- `js/tracker.js` - `step(img, t, { offsetX, offsetY })` (optional, old callers unaffected).
+
+Measured on the CC0 broadcast clip (1280x720): two pairs accepted, (36.5, 6.1) and (38.0, 4.9),
+each cutting the frame difference to 28% of the raw value; two pairs rejected with reasons.
+On the synthetic pan clip: raw camera drift 23.3 m over the run, tracked drift after
+compensation 2.9-7.4 m, confidence 0.21-0.76 (5 of 25 frames uncompensated).
+
+Still open:
+1. Full tracking cycle from the app UI. Calibration taps and saving work (verified visually),
+   but scripted seeding on the track panel is unreliable and the detect view auto-runs on
+   import. A match must be selected before `#/video` renders (otherwise "اختر مباراة أولًا").
+2. `v1.5.0` push with live verification, then close the cloud-browser config.
+
+Test harness: serve `/downloads/fis` on port 8138 with `/tmp/rangeserver.py` (Range support is
+required for video seeking); Chrome runs headless on port 9440.
