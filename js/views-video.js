@@ -1419,9 +1419,34 @@ export const events = {
         t0: Math.max(0, e.t - 1.5), t1: Math.min(dur, e.t + 3),
         text: `${EVENT_TYPES[e.type]?.name ?? e.type} · ${timeFmt(e.t)}${e.team === 'B' ? ' · الخصم' : ''}`,
       }));
+      // #38: a publish-ready clip, not a raw export — title card, the key
+      // numbers on a lower third, and an end card with the measured figures.
+      const titleCard = {
+        title: matchTitle(state.match),
+        subtitle: `مقطع تحليلي · ${timeFmt(0)} — ${timeFmt(dur)}`,
+        footer: 'محلل الأداء · FIS',
+      };
+      const stats = [];
+      if (state.shape) {
+        stats.push({ label: 'عرض الفريق', value: `${fmt(state.shape.width)} م` });
+        stats.push({ label: 'عمق الفريق', value: `${fmt(state.shape.depth)} م` });
+      }
+      if (state.shape?.line?.ok) stats.push({ label: 'خط الدفاع', value: `${fmt(state.shape.line.depth)} م` });
+      if (state.formation?.ok) stats.push({ label: 'التشكيل التقديري', value: state.formation.shape });
+      const endCard = { title: 'الأرقام من التتبع', stats };
+      const lowerThirdFor = (t) => {
+        const near = evs
+          .map(e => ({ e, d: Math.abs(e.t - t) }))
+          .filter(x => x.d <= 1.5)
+          .sort((a, b) => a.d - b.d)[0];
+        return {
+          label: near ? (EVENT_TYPES[near.e.type]?.name ?? near.e.type) : 'اللحظة الحالية',
+          value: timeFmt(t),
+        };
+      };
       const m = modal({
-        title: 'فيديو تحليلي بالتعليقات',
-        body: `<p class="small">الفيديو اللي هيطلع فيه شريط عنوان فوق (${head.join(' · ')}) وتعليق تحت عند كل حدث (${caps.length} تعليق).</p>
+        title: 'فيديو تحليلي جاهز للنشر',
+        body: `<p class="small">الفيديو بيطلع مركّب: كارت عنوان في الأول (${titleCard.title})، شريط عنوان فوق، شريط أرقام تحت (${stats.length} رقم مقاس)، تعليق عند كل حدث (${caps.length} تعليق)، وكارت أرقام في الآخر.</p>
           <label class="field">من (ث)<input id="avFrom" type="number" min="0" step="1" value="0"></label>
           <label class="field">إلى (ث)<input id="avTo" type="number" min="1" step="1" value="${Math.round(Math.min(dur, 90))}"></label>
           <p class="muted small" style="margin-top:8px">التسجيل بياخد وقت المقطع نفسه تقريبًا، وفيديو فقط من غير صوت.</p>
@@ -1438,11 +1463,12 @@ export const events = {
             try {
               const r = await exportClip({
                 video: v, from, to, header: head, captions: caps,
+                titleCard, endCard, lowerThird: lowerThirdFor,
                 onProgress: p => { st.textContent = `جارٍ التسجيل… ${timeFmt(p.t)} / ${timeFmt(p.total)}`; },
               });
               download(`fis-analytic-${timeFmt(from).replace(':', 'm')}-${timeFmt(to).replace(':', 'm')}.webm`, r.blob, r.mime);
               await db.audit('محلل', 'فيديو تحليلي', `${from}→${to} ث · ${r.captions} تعليق`);
-              toast(`اتصدّر الفيديو التحليلي (${r.seconds} ث · ${r.captions} تعليق)`, 'ok', 5000);
+              toast(`اتصدّر الفيديو التحليلي المركّب (${r.seconds} ث · ${r.captions} تعليق · كارت بداية ونهاية)`, 'ok', 5000);
               return true;
             } catch (err) {
               st.textContent = 'فشل: ' + err.message;
