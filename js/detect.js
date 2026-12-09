@@ -6,6 +6,7 @@
 
 import { Detector, COCO } from './core/yolo.js';
 import { BallTracker } from './core/balltrack.js';
+import { torsoColor, classifyDetection } from './core/kitclass.js';
 
 export const MAX_CLIP_SECONDS = 60;
 export const MAX_FRAMES = 320;
@@ -82,6 +83,14 @@ export async function runDetection(opts) {
   // marked, and the person averages are taken over detection frames only.
   const personEvery = Math.max(1, opts.personEvery ?? 2);
 
+  // Kit colour: referees wear a kit neither team wears, and the model only knows
+  // "person". So each detection frame is also read as pixels, the torso colour of
+  // every person box is measured, and the colours are split into two team clusters
+  // plus whatever sits far from both. The canvas is capped at 640 wide: the torso
+  // is still tens of pixels there and the smaller read stays cheap.
+  const kitClass = opts.kitClass !== false;
+  let kitCanvas = null, kitCtx = null, kitW = 0, kitH = 0, kitScale = 1, kitMs = 0;
+
   const frames = [];
   const times = [];
   const t0 = performance.now();
@@ -122,6 +131,30 @@ export async function runDetection(opts) {
     }
     const persons = boxes.filter(b => b.c === 0).length;
     const balls = boxes.filter(b => b.c === 1).length;
+
+    // Torso colour per person box, in the box order (that is the order the roles
+    // come back in). A box too small to read keeps null and is reported as unknown.
+    let kitColors = null;
+    if (kitClass && doPersons) {
+      const t1 = performance.now();
+      const vw = video.videoWidth || 0, vh = video.videoHeight || 0;
+      if (vw && vh) {
+        if (!kitCanvas) {
+          kitScale = Math.min(1, 640 / vw);
+          kitW = Math.max(16, Math.round(vw * kitScale));
+          kitH = Math.max(16, Math.round(vh * kitScale));
+          kitCanvas = document.createElement('canvas');
+          kitCanvas.width = kitW; kitCanvas.height = kitH;
+          kitCtx = kitCanvas.getContext('2d', { willReadFrequently: true });
+        }
+        kitCtx.drawImage(video, 0, 0, kitW, kitH);
+        const img = kitCtx.getImageData(0, 0, kitW, kitH);
+        kitColors = boxes.filter(b => b.c === 0).map(b => torsoColor(img.data, kitW, kitH, {
+          x: b.x * kitScale, y: b.y * kitScale, w: b.w * kitScale, h: b.h * kitScale,
+        }));
+      }
+      kitMs += performance.now() - t1;
+    }
     if (doPersons) {
       detFrames++;
       personsTotal += persons;
@@ -129,7 +162,7 @@ export async function runDetection(opts) {
       if (!persons) zeroFrames++;
     }
     if (balls) ballFrames++;
-    frames.push({ t: Math.round(t * 100) / 100, ms: Math.round(r.ms + ballMs), boxes, det: doPersons ? 1 : 0 });
+    frames.push({ t: Math.round(t * 100) / 100, ms: Math.round(r.ms + ballMs), boxes, det: doPersons ? 1 : 0, kitColors });
     onFrame?.({ frame: frames.at(-1), index: i, total });
     onProgress?.({ phase: 'frames', done: i + 1, total, pct: (i + 1) / total, ms: r.ms });
     if (i % 2 === 0) await new Promise(r => setTimeout(r, 0));
@@ -137,8 +170,9 @@ export async function runDetection(opts) {
 
   const elapsedMs = performance.now() - t0;
   const avgMs = times.length ? times.reduce((a, b) => a + b, 0) / times.length : 0;
+  const kit = kitClass ? classifyDetection(frames) : null;
   return {
-    params: { from: start, to: end, fps, size, clipLimited, ballTrack, ballCrop: opts.ballCrop ?? 128 },
+    params: { from: start, to: end, fps, size, clipLimited, ballTrack, ballCrop: opts.ballCrop ?? 128, kitClass },
     video: { w: video.videoWidth, h: video.videoHeight },
     frames,
     stats: {
@@ -162,6 +196,16 @@ export async function runDetection(opts) {
       size,
       ballTrack: { on: ballTrack, crop: opts.ballCrop ?? 128, steps: trackSteps, hits: trackHits, avgMs: trackSteps ? Math.round(trackMs / trackSteps) : 0, stats: tracker ? tracker.stats : null },
       realtime: avgMs ? 1000 / avgMs >= fps : false,
+      // Kit classification: the referee numbers and the player average without them.
+      // A frame where every torso was unreadable reports zero referees, not a guess.
+      kit: kit ? {
+        teams: kit.centroids.length,
+        separation: kit.separation,
+        collapsed: kit.collapsed,
+        palette: kit.centroids.map(c => ({ rgb: [c.r, c.g, c.b], n: c.n })),
+        ...kit.stats,
+        ms: Math.round(kitMs),
+      } : null,
     },
   };
 }
