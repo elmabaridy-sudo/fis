@@ -11,6 +11,7 @@ import { EVENT_TYPES } from './events.js';
 import { ratePlayer } from './analyst.js';
 import { phaseReport } from './core/phases.js';
 import { formationGeometry } from './core/tactical.js';
+import { layoutLabels, labelCollisions } from './core/labels.js';
 import { loadEstimate } from './core/load.js';
 import { visiblePrefix } from './core/overlay.js';
 import { buildReport, reportHTML, eventsCSV, metricsCSV, reportJSON, buildWorkbook, buildDeck } from './report.js';
@@ -363,32 +364,61 @@ export const tactical = {
       drawPitch(c, cv.width, cv.height, dims(), { showGrid: false });
       const m = pitchMapper(cv.width, cv.height, dims());
       const ap = state.averagePositions ?? {};
-      const teamIds = trackPlayers().filter(p => p.team === 'A').map(p => p.id);
       const roster = trackPlayers();
-      for (const [id, a] of Object.entries(ap)) {
-        if (!teamIds.includes(id)) continue;
-        const px = m.X(a.x), py = m.Y(a.y);
-        c.beginPath(); c.arc(px, py, 12, 0, Math.PI * 2);
-        c.fillStyle = 'rgba(57,217,138,.85)'; c.fill();
-        // The number sits inside the disc in white with a dark ring, so it reads
-        // on green; the name is moved outside on its own dark plate and can never
-        // cross the disc again.
-        const idx = roster.findIndex(p => p.id === id);
-        const num = String(idx >= 0 ? idx + 1 : '');
-        c.font = 'bold 13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-        c.lineWidth = 3; c.strokeStyle = 'rgba(4,18,11,.9)';
-        c.strokeText(num, px, py);
-        c.fillStyle = '#ffffff'; c.fillText(num, px, py);
-        const label = roster.find(p => p.id === id)?.label ?? id;
-        c.font = 'bold 11px sans-serif'; c.textAlign = 'left';
-        const tw = c.measureText(label).width;
-        const lx = px + 16, ly = py - 20;
-        c.fillStyle = 'rgba(7,12,20,.85)';
-        c.fillRect(lx - 3, ly - 9, tw + 6, 16);
-        c.fillStyle = '#cfe3ff';
-        c.fillText(label, lx, ly);
+      const D = dims();
+      // Every plate is measured and placed against the real pitch rectangle:
+      // a fixed offset just moved the overlap around.
+      const bounds = {
+        x0: m.X(0) + 2, y0: m.Y(0) + 2,
+        x1: m.X(D.length) - 2, y1: m.Y(D.width) - 2,
+      };
+      // state.averagePositions is built for our team; the opponent's averages
+      // come from the same tracked frames so both sides are drawn.
+      const avgOf = (id) => {
+        if (ap[id] && Number.isFinite(ap[id].x)) return ap[id];
+        let sx = 0, sy = 0, n = 0;
+        for (const f of state.track?.frames ?? []) {
+          const p = f.pos?.[id];
+          if (p && p[2] >= 0.3 && Number.isFinite(p[0])) { sx += p[0]; sy += p[1]; n++; }
+        }
+        return n ? { x: sx / n, y: sy / n } : null;
+      };
+      const discs = [];
+      for (const [team, color] of [['A', 'rgba(57,217,138,.9)'], ['B', 'rgba(90,169,255,.9)']]) {
+        const ids = roster.filter(p => p.team === team).map(p => p.id);
+        ids.forEach((id, i) => {
+          const a = avgOf(id);
+          if (!a || !Number.isFinite(a.x)) return;
+          discs.push({
+            id, team, color, num: String(i + 1),
+            x: m.X(a.x), y: m.Y(a.y), r: 12,
+            label: roster.find(p => p.id === id)?.label ?? id,
+          });
+        });
       }
+      c.font = 'bold 11px sans-serif';
+      for (const d of discs) d.w = Math.ceil(c.measureText(d.label).width) + 6;
+      const items = discs.map(d => ({ id: d.id, x: d.x, y: d.y, r: d.r, w: d.w, h: 16 }));
+
+      // Formation line labels are anchored above the topmost player of their
+      // line, so they sit outside the discs instead of beside one.
       const fg = formationGeometry(state.formation, ap);
+      const lineTexts = [];
+      if (fg.ok) {
+        c.font = 'bold 12px sans-serif';
+        fg.lines.forEach((line, i) => {
+          if (!line.length) return;
+          const top = line.reduce((a, b) => (m.Y(b.y) < m.Y(a.y) ? b : a), line[0]);
+          const txt = `خط ${i + 1} (${line.length})`;
+          lineTexts.push({ txt, x: m.X(top.x), y: m.Y(top.y) });
+          items.push({ id: 'line' + i, x: m.X(top.x), y: m.Y(top.y), r: 12, w: Math.ceil(c.measureText(txt).width) + 8, h: 17 });
+        });
+      }
+
+      const placed = layoutLabels(items, bounds, { pad: 4 });
+      const at = id => placed.find(p => p.id === id);
+
+      // formation lines first, so no plate sits on top of a line
       if (fg.ok) {
         const cols = ['rgba(57,217,138,.65)', 'rgba(90,169,255,.65)', 'rgba(255,196,61,.65)'];
         fg.lines.forEach((line, i) => {
@@ -397,18 +427,42 @@ export const tactical = {
             line.forEach((p, j) => (j ? c.lineTo(m.X(p.x), m.Y(p.y)) : c.moveTo(m.X(p.x), m.Y(p.y))));
             c.strokeStyle = cols[i] ?? '#9aa4b2'; c.lineWidth = 3; c.setLineDash([9, 7]); c.stroke(); c.setLineDash([]);
           }
-          const mid = line[Math.floor(line.length / 2)];
-          // The line label sits below its disc on its own plate, so it never
-          // lands on a player name or a number.
-          c.font = 'bold 12px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
-          const lt = `خط ${i + 1} (${line.length})`;
-          const lw = c.measureText(lt).width;
-          const lx = m.X(mid.x) + 14, ly = m.Y(mid.y) + 18;
-          c.fillStyle = 'rgba(7,12,20,.85)';
-          c.fillRect(lx - 3, ly - 9, lw + 6, 17);
-          c.fillStyle = cols[i] ?? '#9aa4b2';
-          c.fillText(lt, lx, ly);
         });
+      }
+
+      for (const d of discs) {
+        c.beginPath(); c.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        c.fillStyle = d.color; c.fill();
+        c.font = 'bold 13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.lineWidth = 3; c.strokeStyle = 'rgba(4,18,11,.9)';
+        c.strokeText(d.num, d.x, d.y);
+        c.fillStyle = '#ffffff'; c.fillText(d.num, d.x, d.y);
+      }
+      const plate = (box, text, color) => {
+        c.fillStyle = 'rgba(7,12,20,.88)';
+        c.fillRect(box.x, box.y, box.w, box.h);
+        c.strokeStyle = 'rgba(90,120,160,.5)'; c.lineWidth = 1;
+        c.strokeRect(box.x + .5, box.y + .5, box.w - 1, box.h - 1);
+        c.fillStyle = color; c.font = 'bold 11px sans-serif';
+        c.textAlign = 'left'; c.textBaseline = 'middle';
+        c.fillText(text, box.x + 3, box.y + box.h / 2 + 0.5);
+      };
+      for (const d of discs) {
+        const b = at(d.id);
+        if (b) plate(b, d.label, d.team === 'A' ? '#cfe3ff' : '#bcd8ff');
+      }
+      if (fg.ok) {
+        const cols = ['#7ee2b8', '#8fc4ff', '#ffd166'];
+        lineTexts.forEach((lt, i) => {
+          const b = at('line' + i);
+          if (b) plate(b, lt.txt, cols[i] ?? '#cfe3ff');
+        });
+      }
+      const clash = labelCollisions(items, placed);
+      if (clash) {
+        c.fillStyle = '#f0b429'; c.font = 'bold 11px sans-serif';
+        c.textAlign = 'left'; c.textBaseline = 'bottom';
+        c.fillText(`تعذر ترتيب ${clash} تسمية بدون تقاطع على المساحة الحالية`, bounds.x0 + 4, bounds.y1 - 4);
       }
     }
     const ch = $('#shapeChart', root);
