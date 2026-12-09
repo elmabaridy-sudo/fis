@@ -1635,6 +1635,57 @@ import * as TM from '../js/core/trackmerge.js';
   const c7 = fakeCtx();
   ok('no points means no dots', CMP.drawTracks(c7, 960, 540, { points: [] }) === false && c7.calls.length === 0);
 
+  // readability, checked both ways: the colours used clear 4.5:1 on the plate,
+  // and the same check fails when the text is the plate's own colour.
+  const pal = CMP.compositePalette();
+  ok('white on the plate clears 4.5:1', CMP.contrastRatio(pal.ink, pal.plate) >= 4.5, `${CMP.contrastRatio(pal.ink, pal.plate)}:1`);
+  ok('the accent green on the plate clears 4.5:1', CMP.contrastRatio(pal.accent, pal.plate) >= 4.5, `${CMP.contrastRatio(pal.accent, pal.plate)}:1`);
+  ok('the caption ink on the plate clears 4.5:1', CMP.contrastRatio(pal.caption, pal.plate) >= 4.5, `${CMP.contrastRatio(pal.caption, pal.plate)}:1`);
+  ok('contrast fails when text matches the plate', CMP.contrastRatio(pal.plate, pal.plate) < 4.5, `${CMP.contrastRatio(pal.plate, pal.plate)}:1`);
+  ok('smallest font at 640px stays readable', CMP.minFont(640) >= 19, `${CMP.minFont(640)}px`);
+  ok('safe margin is 5% of the frame', CMP.safeMargin(640) === 32 && CMP.safeMargin(960) === 48, `${CMP.safeMargin(640)}px / ${CMP.safeMargin(960)}px`);
+
+  const mc = { measureText: t => ({ width: String(t).length * 12 }) };
+  const fits = CMP.fitText(mc, 'ملعب الرشيد', 400, 20);
+  ok('a line that fits is left untouched', fits.text === 'ملعب الرشيد' && fits.truncated === false, fits.text);
+  const cuts = CMP.fitText(mc, 'مباراة ودية بين فريق أ وفريق ب على ملعب الرشيد بالكامل', 200, 20);
+  ok('a line too wide is cut with an ellipsis and says so', cuts.truncated === true && cuts.text.endsWith('…') && cuts.width <= 200, cuts.text);
+
+  const hc = [];
+  const hctx = { fillRect: (...a) => hc.push(['rect', ...a]), fillText: (...a) => hc.push(['text', ...a]), measureText: t => ({ width: String(t).length * 12 }) };
+  CMP.drawHeader(hctx, 640, ['مباراة ودية بين فريق أ وفريق ب على ملعب الرشيد بالكامل']);
+  const ht = hc.find(c => c[0] === 'text');
+  const lay = CMP.headerLayout(hctx, 640, 'مباراة ودية بين فريق أ وفريق ب على ملعب الرشيد بالكامل', 19);
+  ok('header line starts inside the safe margin', lay.left >= CMP.safeMargin(640), `left=${Math.round(lay.left)}px`);
+  ok('header line ends inside the far margin', lay.right <= 640 - CMP.safeMargin(640), `right=${lay.right}px`);
+  ok('header text is right aligned for Arabic', ht[2] === 640 - CMP.safeMargin(640), `x=${ht[2]}px`);
+
+  ok('a formation value is isolated for LTR', CMP.ltrIsolateIfNeeded('4-4-2') === '\u20664-4-2\u2069', JSON.stringify(CMP.ltrIsolateIfNeeded('4-4-2')));
+  ok('the isolation actually wraps the value', CMP.ltrIsolateIfNeeded('4-4-2') !== '4-4-2');
+  ok('an Arabic value is not wrapped', CMP.ltrIsolateIfNeeded('خط الدفاع') === 'خط الدفاع', JSON.stringify(CMP.ltrIsolateIfNeeded('خط الدفاع')));
+  const rowsBidi = CMP.endCardLines([{ label: 'التشكيل التقديري', value: '4-4-2' }], 4);
+  ok('end card row isolates the formation', rowsBidi[0].includes('\u20664-4-2\u2069'), rowsBidi[0]);
+
+  // the plate wraps the ink, not the advance width: a glyph with a wide side
+  // bearing must not get a wider plate than one without.
+  const inkCtx = { font: '', measureText: t => ({ width: String(t).length * 12, actualBoundingBoxLeft: 2, actualBoundingBoxRight: String(t).length * 12 - 2 }) };
+  ok('ink width comes from the drawn bounds', Math.round(CMP.inkWidth(inkCtx, 'خط الدفاع: 14.9 م', 22)) === String('خط الدفاع: 14.9 م').length * 12, `${CMP.inkWidth(inkCtx, 'خط الدفاع: 14.9 م', 22)}`);
+  const plainCtx = { font: '', measureText: t => ({ width: String(t).length * 12 }) };
+  ok('ink width falls back to the advance width without bounds', CMP.inkWidth(plainCtx, 'abc', 20) === 36, `${CMP.inkWidth(plainCtx, 'abc', 20)}`);
+
+  // every block on a 640x384 frame is drawn on a plate of its own
+  const c8 = fakeCtx();
+  CMP.drawTitleCard(c8, 640, 384, { title: 'فريق أ · فريق ب', subtitle: 'مقطع تحليلي · 0:00 — 0:04', footer: 'محلل الأداء · FIS' });
+  ok('title card draws one plate per line plus the scrim', c8.calls.filter(x => x[0] === 'fillRect').length >= 4, `${c8.calls.filter(x => x[0] === 'fillRect').length} rects`);
+  const c9 = fakeCtx();
+  CMP.drawEndCard(c9, 640, 384, { title: 'الأرقام من التتبع', stats: [{ label: 'عرض الفريق', value: '52 م' }, { label: 'عمق الفريق', value: '34.8 م' }] });
+  ok('end card draws one plate per row', c9.calls.filter(x => x[0] === 'fillRect').length >= 4, `${c9.calls.filter(x => x[0] === 'fillRect').length} rects`);
+  const fnt = [];
+  const fctx = { fillRect: () => { }, fillText: () => fnt.push(fctx.font), font: '', measureText: t => ({ width: String(t).length * 12 }) };
+  CMP.drawEndCard(fctx, 640, 384, { title: 'الأرقام', stats: [{ label: 'عرض', value: '52 م' }] });
+  const sizes = fnt.map(f => Number(/(\d+)px/.exec(String(f))?.[1] ?? 0));
+  ok('end card rows are at least 22px on a 640px frame', Math.min(...sizes.filter(Boolean)) >= 22, JSON.stringify(sizes));
+
   // #18: set-piece positioning, measured in metres from tracked points.
   const spFrame = { pos: {}, team: {}, ball: [100, 34] };
   // six attackers inside the box (goal at x=105), three queued for the second ball
