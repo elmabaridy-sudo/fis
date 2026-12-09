@@ -21,6 +21,9 @@ export function mergeRun(frames, steps, { t0 = 0, fps = 12, H = null, pid, team 
     let f = byT.get(t);
     if (!f) { f = { t, pos: {} }; byT.set(t, f); out.push(f); }
     f.pos[pid] = [rt(p.x), rt(p.y), s.unsure ? 0.5 : 0.9];
+    // #58: which frames came from a human click and which from the detector. A distance built
+    // half by hand must not read as if a tracker produced all of it.
+    f.src = { ...(f.src ?? {}), [pid]: 'manual' };
     added++;
   });
   out.sort((a, b) => a.t - b.t);
