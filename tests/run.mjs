@@ -1416,7 +1416,7 @@ import * as GT from '../js/core/groundtruth.js';
 
 /* ---------- automatic backup and the stale-backup warning ---------- */
 {
-  const BK = await import('../js/core/backup.js');
+  const BK = await import('../js/core/backup-policy.js');
   const H = 3600 * 1000, D = 24 * H;
   const now = Date.parse('2026-12-09T10:00:00Z');
   const ago = ms => new Date(now - ms).toISOString();
@@ -1439,7 +1439,7 @@ import * as GT from '../js/core/groundtruth.js';
   ok('a browser without one downloads', BK.backupAction(false) === 'download');
 
   // the file layer must load without a browser in the room
-  const BF = await import('../js/backup-file.js');
+  const BF = await import('../js/backup-io.js');
   ok('the backup file layer loads and names files by date', BF.backupName(new Date('2026-12-09T00:00:00Z')) === 'fis-backup-2026-12-09.json');
 }
 
