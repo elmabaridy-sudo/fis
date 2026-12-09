@@ -2510,6 +2510,42 @@ import * as PIPE from '../js/pipeline.js';
     vv.includes('rescaleH(state.calib.H, w / state.calib.canvas.w)'));
 }
 
+/* ---------- re-acquisition may not guess, and may not reach further (#49) ---------- */
+{
+  const w = 200, h = 120;
+  const mk = (boxes) => {
+    const m = new Uint8Array(w * h);
+    for (const [x0, y0, bw, bh] of boxes) for (let y = y0; y < y0 + bh; y++) for (let x = x0; x < x0 + bw; x++) m[y * w + x] = 1;
+    return m;
+  };
+  const last = { x: 100, y: 55 };
+  // two identical shirts, the same distance from where he was: a coin toss
+  const two = PT.reacquire(mk([[82, 40, 12, 30], [106, 40, 12, 30]]), w, h,
+    { last, refScore: 0.9, prevExtent: { h: 30, n: 360 } });
+  ok('two near-equal candidates come back ambiguous instead of one being picked',
+    !!two && two.ambiguous === true, JSON.stringify(two && Object.keys(two)));
+  // the same frame with one shirt is still a re-find, so the test can fail
+  const one = PT.reacquire(mk([[82, 40, 12, 30]]), w, h,
+    { last, refScore: 0.9, prevExtent: { h: 30, n: 360 } });
+  ok('a single candidate is still re-found', !!one && !one.ambiguous && Number.isFinite(one.cx),
+    JSON.stringify(one && { cx: one.cx, cy: one.cy }));
+  // a candidate far outside the fixed radius is not him, however long he has been gone
+  const far = PT.reacquire(mk([[160, 40, 12, 30]]), w, h,
+    { last, refScore: 0.9, prevExtent: { h: 30, n: 360 }, maxTravel: 40 });
+  ok('a candidate beyond the radius is refused', far === null, JSON.stringify(far));
+
+  const { readFileSync } = await import('node:fs');
+  const tr = readFileSync(new URL('../js/core/trackrun.js', import.meta.url), 'utf8');
+  const line = (tr.match(/maxTravel: [^\n]*/) || [''])[0];
+  ok('the re-acquisition radius does not grow with the lost-frame count',
+    line.length > 0 && !/lostRun/.test(line), line.trim());
+  ok('an ambiguous re-find is reported as lost, with its own reason',
+    tr.includes("reason: 'ambiguous'") && tr.includes('back?.ambiguous'));
+  const vv = readFileSync(new URL('../js/views-video.js', import.meta.url), 'utf8');
+  ok('a re-acquisition is marked on the timeline, not only in the text',
+    /s\.reason === 'refind'/.test(vv) && /#4aa8ff/.test(vv));
+}
+
 /* ---------- summary ---------- */
 // `--all` prints every assertion with the number it measured, so a claim in the
 // status table can point at the exact line that produced it.
