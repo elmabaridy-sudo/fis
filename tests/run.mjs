@@ -2143,6 +2143,21 @@ import * as PIPE from '../js/pipeline.js';
   ok('a second run joins the same frames instead of duplicating them', r2.frames.length === 2, `frames ${r2.frames.length}`);
   ok('both players sit in the same frame', !!r2.frames[0].pos.trk1 && !!r2.frames[0].pos.trk2, JSON.stringify(Object.keys(r2.frames[0].pos)));
 
+  // #44: re-pointing by hand continues the SAME identity, and the frames between the
+  // two runs stay empty for him instead of being bridged with an invented position.
+  const first = TM.mergeRun([], steps, { t0: 0, fps: 10, H, pid: 'trk1' });
+  const cont = TM.mergeRun(first.frames, [
+    { x: 200, y: 120, w: 20, h: 40, lost: false },
+    { x: 205, y: 120, w: 20, h: 40, lost: false },
+  ], { t0: 2, fps: 10, H, pid: 'trk1' });
+  const mid = cont.frames.filter(f => f.t > 0.21 && f.t < 1.99);
+  ok('a continued run keeps one identity instead of adding a second player',
+    cont.ok && cont.frames.every(f => Object.keys(f.pos).every(k => k === 'trk1')), JSON.stringify(cont.frames.map(f => Object.keys(f.pos))));
+  ok('nothing is invented between the two runs: no frame there carries a position',
+    mid.every(f => f.pos.trk1 === undefined) && cont.frames.length === 4,
+    `frames ${cont.frames.length}, frames between the runs ${mid.length}, of them with a position ${mid.filter(f => f.pos.trk1).length}`);
+  ok('the continued run lands at its own times', cont.frames.some(f => Math.abs(f.t - 2) < 0.01) && cont.frames.some(f => Math.abs(f.t - 2.1) < 0.01), JSON.stringify(cont.frames.map(f => f.t)));
+
   const noCal = TM.mergeRun([], steps, { t0: 0, fps: 10, H: null, pid: 'trk1' });
   ok('without calibration the run is refused, not stored in the wrong place', noCal.ok === false && /معايرة/.test(noCal.reason), noCal.reason);
   const allLost = TM.mergeRun([], [{ x: 1, y: 1, w: 2, h: 2, lost: true }], { t0: 0, fps: 10, H, pid: 'trk1' });
