@@ -56,6 +56,11 @@ function drawFrameStrip(ctx, steps, width, height) {
     if (s.reason === 'refind') {
       ctx.fillStyle = '#4aa8ff';
       ctx.fillRect(i * bw, y - h * 2.4, Math.max(3, bw), h * 2.1);
+    } else if (s.reason === 'recover') {
+      // #52: the player came back after a lost run. On real footage this is the event that
+      // actually happens (occl2: 7 lost frames, back at 2.33 s), so it gets its own mark.
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillRect(i * bw, y - h * 2.4, Math.max(3, bw), h * 2.1);
     }
   }
 }
