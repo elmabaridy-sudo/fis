@@ -7,6 +7,7 @@ import { defensiveLine } from './core/defline.js';
 import { shapeSeries, shapeSummary, averagePositions, estimateFormation, pressingMetrics, passingNetwork, superiority } from './core/tactical.js';
 import { buildHeatmap, occupancyStats, spatialEntropy } from './core/heatmap.js';
 import { summarise } from './events.js';
+import { trackPitchShare } from './core/pitch.js';
 import { phaseReport } from './core/phases.js';
 
 export const state = {
@@ -46,7 +47,8 @@ export async function loadMatch() {
   state.heatCache = {};
   if (!state.matchId) {
     Object.assign(state, { match: null, team: null, players: [], events: [], track: null, calib: null, video: null,
-      physical: null, shape: null, occupancy: null, summary: null, pressing: null, possession: null, formation: null });
+      physical: null, shape: null, occupancy: null, summary: null, pressing: null, possession: null, formation: null,
+      pitchShare: null });
     return;
   }
   state.match = await db.get('matches', state.matchId);
@@ -59,6 +61,7 @@ export async function loadMatch() {
   state.video = (await db.byIndex('videos', 'matchId', state.matchId))[0] ?? null;
   const tracks = await db.byIndex('tracks', 'matchId', state.matchId);
   state.track = tracks.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))[0] ?? null;
+  state.pitchShare = state.track ? trackPitchShare(state.track, state.match.pitch ?? { length: 105, width: 68 }) : null;
   recompute();
 }
 
