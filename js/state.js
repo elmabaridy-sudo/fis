@@ -58,7 +58,11 @@ export async function loadMatch() {
   state.allPlayers = await db.all('players');
   state.players = state.allPlayers.filter(p => p.teamId === state.match.teamId);
   state.events = (await db.byIndex('events', 'matchId', state.matchId)).sort((a, b) => a.t - b.t);
-  state.calib = (await db.byIndex('calibrations', 'matchId', state.matchId))[0] ?? null;
+  // #48: the rows were taken as [0], and every save used to add a row, so which one
+  // won was arbitrary and could be the oldest — a homography from another canvas's
+  // pixel grid. The newest by createdAt wins, explicitly.
+  const cals = await db.byIndex('calibrations', 'matchId', state.matchId);
+  state.calib = cals.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))[0] ?? null;
   state.video = selectVideo(await db.byIndex('videos', 'matchId', state.matchId));
   const tracks = await db.byIndex('tracks', 'matchId', state.matchId);
   state.track = tracks.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))[0] ?? null;
