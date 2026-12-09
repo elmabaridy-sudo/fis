@@ -824,6 +824,11 @@ import * as TM from '../js/core/trackmerge.js';
   const broadcast = QC.qualityFromSamples(Array.from({ length: 32 }, (_, i) => ({ t: i * 0.2, persons: i === 0 ? 6 : 4, ball: i === 0, ms: 489 })));
   ok('the real broadcast clip is called unusable, not usable', broadcast.verdict === 'weak' && broadcast.usable === false, JSON.stringify(broadcast.persons));
   ok('the weak verdict names both causes', broadcast.reasons.length === 2 && broadcast.reasons.some(r => /الكرة/.test(r)) && broadcast.reasons.some(r => /لاعب/.test(r)), broadcast.reasons.join(' | '));
+  const weakQ = QC.qualityFromSamples(Array.from({ length: 8 }, (_, i) => ({ t: i, persons: 4, ball: i === 0, ms: 360 })));
+  ok('a weak clip tells you what to change', weakQ.advice.length === 2 && /قرّب الكاميرا/.test(weakQ.advice[0]) && /الكرة مش باينة/.test(weakQ.advice[1]), JSON.stringify(weakQ.advice));
+  ok('the advice reaches the text on screen', /اللي تعمله/.test(QC.qualityText(weakQ)), QC.qualityText(weakQ).slice(-90));
+  const goodQ = QC.qualityFromSamples(Array.from({ length: 8 }, (_, i) => ({ t: i, persons: 20, ball: true, ms: 300 })));
+  ok('a good clip carries no advice to fix anything', goodQ.advice.length === 0 && !/اللي تعمله/.test(QC.qualityText(goodQ)), JSON.stringify(goodQ.advice));
   ok('the quality text never claims accuracy', !/دقة المواضع|خطأ الموضع/.test(QC.qualityText(broadcast)));
 
   const partial = QC.qualityFromSamples(Array.from({ length: 12 }, (_, i) => ({ t: i, persons: 9, ball: i < 4 })));
