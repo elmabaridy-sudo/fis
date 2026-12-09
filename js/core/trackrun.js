@@ -233,6 +233,7 @@ export function finishRun(st) {
 
 // The box of the last frame that was held (not lost), or null. The crossing test
 // asks where the box ended up, which is the last frame with a real position.
+// unused — kept for future integration, see docs/DEAD-CODE-AUDIT.md
 export function lastHeld(st) {
   for (let i = st.steps.length - 1; i >= 0; i--) if (!st.steps[i].lost && st.steps[i].w > 0) return st.steps[i];
   return null;
