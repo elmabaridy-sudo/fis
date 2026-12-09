@@ -41,11 +41,16 @@ export function loadEstimate({ distanceByBand, weightKg, age = null } = {}) {
 // A row is only usable when its Blob survived storage. A record that kept the name and
 // lost the bytes used to win the pick, so the video screen showed a file name and a saved
 // calibration over a video that could not play, and the tracking button did nothing.
-// The first row that still has a Blob wins; if none does, the caller gets the first row
-// back with `missingBlob` set so it can say so instead of looking ready.
+// #51: `rows.find(hasBlob)` took the FIRST row, and the video screen's import adds a row
+// without clearing the old one, so a second import for the same match kept analysing the
+// first file: an old clip behind a fresh number, which looks completely normal. The newest
+// import by `addedAt` now wins; a row with no Blob only wins when nothing has one.
 export function selectVideo(rows) {
   if (!Array.isArray(rows) || !rows.length) return null;
   const hasBlob = r => r && (typeof Blob === 'undefined' || r.blob instanceof Blob) && r.blob;
-  const ok = rows.find(hasBlob);
-  return ok ?? { ...rows[0], missingBlob: true };
+  const newest = a => [...a].sort((x, y) =>
+    String(y.addedAt ?? y.createdAt ?? '').localeCompare(String(x.addedAt ?? x.createdAt ?? '')));
+  const withBlob = newest(rows.filter(hasBlob));
+  if (withBlob.length) return withBlob[0];
+  return { ...newest(rows)[0], missingBlob: true };
 }
