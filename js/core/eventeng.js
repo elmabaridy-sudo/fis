@@ -361,3 +361,150 @@ export function linkChances(events, opts = {}) {
   }
   return out;
 }
+
+// ---------------------------------------------------------------- clearances
+
+// A clearance is a struck ball (>= 15 m/s) played out of the team's own third
+// away from its own goal, travelling at least 15 m. Slow clearances and balls
+// knocked sideways do not qualify.
+export function detectClearances(frames, dims = DEFAULT_DIMS, opts = {}) {
+  const attackDir = opts.attackDir ?? 1;
+  const teamOf = Object.fromEntries((opts.players ?? []).map(p => [p.id, p.team]));
+  const runs = possessionRuns(frames, opts);
+  const samples = ballSamples(frames, opts.minConf ?? 0.3);
+  const out = [];
+  const ownThird = attackDir > 0 ? dims.length / 3 : dims.length - dims.length / 3;
+  for (const run of runs) {
+    const last = run.samples[run.samples.length - 1];
+    const team = teamOf[run.id];
+    if (!team) continue;
+    const inOwnThird = attackDir > 0 ? last.px <= ownThird : last.px >= ownThird;
+    if (!inOwnThird) continue;
+    const i0 = samples.findIndex(s => s.t >= last.t);
+    if (i0 < 0) continue;
+    const a = samples[i0], b = samples[i0 + 1];
+    if (!b) continue;
+    const dt = b.t - a.t;
+    if (!(dt > 0) || dt > 0.6) continue;
+    const vx = (b.x - a.x) / dt, vy = (b.y - a.y) / dt;
+    const v = Math.hypot(vx, vy);
+    if (v < (opts.minSpeed ?? 15) || vx * attackDir <= 0) continue;
+    // does the ball travel far enough to be a clearance rather than a short poke?
+    let travelled = 0;
+    for (let k = i0 + 1; k < samples.length; k++) {
+      travelled += Math.hypot(samples[k].x - samples[k - 1].x, samples[k].y - samples[k - 1].y);
+      if (travelled >= (opts.minTravel ?? 15)) break;
+    }
+    if (travelled < (opts.minTravel ?? 15)) continue;
+    out.push({
+      type: 'clearance', t: r2(b.t), playerId: run.id, team,
+      x: r2(a.x), y: r2(a.y), speed: r2(v), conf: 0.5, source: 'derived',
+      evidence: `تشتيت من الثلث الدفاعي بسرعة ${r2(v)} م/ث لمسافة ${r2(travelled)} م`,
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- duels
+
+// A duel is a contested ball, not a heading: a 2D track carries no ball height,
+// so the event says "contested" and never claims aerial or ground. The window is
+// the stretch where two opponents stay within a body length of each other and
+// both are near the ball; the winner is the team that comes out with possession.
+export function detectDuels(frames, dims = DEFAULT_DIMS, opts = {}) {
+  const teamOf = Object.fromEntries((opts.players ?? []).map(p => [p.id, p.team]));
+  const maxSep = opts.maxSep ?? 1.5;
+  const ballRadius = opts.ballRadius ?? 3;
+  const minSeconds = opts.minSeconds ?? 0.4;
+  const settle = opts.settle ?? 2;
+  const windows = [];
+  let win = null;
+  for (const f of frames ?? []) {
+    const b = f.ball;
+    let best = null, bestScore = Infinity;
+    const entries = Object.entries(f.pos ?? {}).filter(([id, p]) => p && p[2] >= 0.2 && teamOf[id] !== undefined);
+    if (b && Number.isFinite(b[0]) && Number.isFinite(b[1])) {
+      for (let i = 0; i < entries.length; i++) {
+        for (let j = i + 1; j < entries.length; j++) {
+          const [ia, pa] = entries[i], [ib, pb] = entries[j];
+          if (teamOf[ia] === teamOf[ib]) continue;
+          const da = Math.hypot(pa[0] - b[0], pa[1] - b[1]);
+          const db = Math.hypot(pb[0] - b[0], pb[1] - b[1]);
+          if (da > ballRadius || db > ballRadius) continue;
+          const sep = Math.hypot(pa[0] - pb[0], pa[1] - pb[1]);
+          if (sep > maxSep) continue;
+          const score = sep + da + db;
+          if (score < bestScore) { bestScore = score; best = { a: ia, b: ib, pa, pb, sep }; }
+        }
+      }
+    }
+    if (!best) { if (win) { windows.push(win); win = null; } continue; }
+    if (win && win.a === best.a && win.b === best.b) {
+      win.t1 = f.t; win.n++; win.sep = Math.min(win.sep, best.sep);
+    } else {
+      if (win) windows.push(win);
+      win = { a: best.a, b: best.b, t0: f.t, t1: f.t, n: 1, sep: best.sep, px: best.pa[0], py: best.pa[1] };
+    }
+  }
+  if (win) windows.push(win);
+
+  const runs = possessionRuns(frames, opts);
+  const out = [];
+  for (const w of windows) {
+    if (w.t1 - w.t0 < minSeconds) continue;
+    // the winner is whoever holds the ball at the end of the contest, or the
+    // next player to take it inside the settle window
+    const after = runs.find(r => (r.t0 <= w.t1 + 1e-6 && r.t1 >= w.t1 - 1e-6)
+      || (r.t0 > w.t1 && r.t0 <= w.t1 + settle));
+    const winner = after ? after.id : null;
+    const winnerTeam = winner ? teamOf[winner] : null;
+    out.push({
+      type: 'duel', t: r2(w.t1),
+      playerId: winner ?? w.a,
+      team: winnerTeam ?? teamOf[w.a],
+      opponentId: winner === w.b ? w.a : w.b,
+      x: r2(w.px), y: r2(w.py),
+      seconds: r2(w.t1 - w.t0), sep: r2(w.sep),
+      won: !!winner, conf: r2(winner ? 0.5 : 0.35), source: 'derived',
+      needsConfirmation: !winner,
+      evidence: winner
+        ? `التحام مشترك ${r2(w.t1 - w.t0)} ث على ${r2(w.sep)} م، والكرة خلصت لـ${winner} (${winnerTeam}). الارتفاع مش مقاس من تتبع ثنائي الأبعاد، فالوصف «التحام» مش «هوائي»`
+        : `التحام مشترك ${r2(w.t1 - w.t0)} ث على ${r2(w.sep)} م، ومفيش استحواذ واضح بعد ${settle} ث — محتاج تأكيد`,
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- fouls
+
+// A foul is never asserted from tracking. What the tracker can show is a
+// collision-shaped event: two players close, one of them stopping dead while
+// the ball changes hands. That is reported as a candidate for review only.
+export function detectFoulCandidates(frames, dims = DEFAULT_DIMS, opts = {}) {
+  const teamOf = Object.fromEntries((opts.players ?? []).map(p => [p.id, p.team]));
+  const runs = possessionRuns(frames, opts);
+  const out = [];
+  for (let i = 1; i < runs.length; i++) {
+    const a = runs[i - 1], b = runs[i];
+    const ta = teamOf[a.id], tb = teamOf[b.id];
+    if (!ta || !tb || ta === tb) continue;
+    if (b.t0 - a.t1 > (opts.maxGap ?? 1.5)) continue;
+    const lastA = a.samples[a.samples.length - 1];
+    const firstB = b.samples[0];
+    const sep = Math.hypot(lastA.px - firstB.px, lastA.py - firstB.py);
+    if (sep > (opts.contactRadius ?? 1.5)) continue;
+    // the carrier must have stopped dead: last two samples of the run barely move
+    if (a.samples.length < 3) continue;
+    const p1 = a.samples[a.samples.length - 2], p2 = a.samples[a.samples.length - 1];
+    const dt = p2.t - p1.t;
+    const stopSpeed = dt > 0 ? Math.hypot(p2.px - p1.px, p2.py - p1.py) / dt : 99;
+    if (stopSpeed > (opts.stopSpeed ?? 0.8)) continue;
+    out.push({
+      type: 'foul', t: r2(firstB.t), playerId: a.id, team: ta, onPlayer: b.id,
+      x: r2(lastA.px), y: r2(lastA.py), conf: 0.35, source: 'derived',
+      needsConfirmation: true,
+      evidence: `احتمال خطأ: ${b.id} خد الكرة على مسافة ${r2(sep)} م و${a.id} وقف فجأة — محتاج تأكيد من المحلل، مش مخالفة مؤكدة`,
+    });
+  }
+  return out;
+}
