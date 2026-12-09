@@ -6,6 +6,8 @@ import { $, $$, el, toast, modal, fmt, km, dateFmt, bytes, kpi, empty, download 
 import { answer, SAMPLE_QUESTIONS } from './analyst.js';
 import { CATEGORIES, STATUSES, seedIntegrations, stats as intStats } from './integrations.js';
 import { EVENT_TYPES } from './events.js';
+import { backupLevel, backupAgeDays } from './core/backup.js';
+import { backupDownload, backupShare, canShareFile } from './backup-file.js';
 
 const POSITIONS = ['حارس مرمى', 'ظهير أيمن', 'ظهير أيسر', 'قلب دفاع', 'وسط مدافع', 'وسط', 'صانع ألعاب', 'جناح أيمن', 'جناح أيسر', 'مهاجم'];
 
@@ -415,6 +417,20 @@ export const settings = {
     const users = await db.all('users');
     const integ = await db.all('integrations');
     const persisted = await navigator.storage?.persisted?.() ?? false;
+    const bs = await db.backupState();
+    const hasData = await db.hasAnyData();
+    const level = backupLevel({ lastAt: bs?.lastAt, hasData });
+    const lastLine = bs?.lastAt
+      ? `آخر نسخة احتياطية: ${dateFmt(bs.lastAt)}${bs.method === 'share' ? ' (مشاركة)' : ' (تنزيل)'}`
+      : 'لسه ماعملتش نسخة احتياطية.';
+    const ageDays = Math.floor(backupAgeDays(bs?.lastAt) ?? 0);
+    const warn = level === 'ok' ? '' : `<div class="errbox" style="margin-top:10px;border-color:#e5484d">
+        <b style="color:#ff6b6b">نسخة احتياطية مطلوبة</b>
+        <p class="small" style="margin:6px 0 0">بياناتك (المباريات والتتبع والأحداث والتقارير) محفوظة على المتصفح ده بس. ${level === 'never'
+          ? 'لو مسحت بيانات المتصفح أو التليفون ضاع، كل الشغل بيروح ومفيش نسخة ترجع منها.'
+          : `آخر نسخة بقالها ${ageDays} يوم — لو مسحت بيانات المتصفح أو التليفون ضاع، كل الشغل اللي بعد النسخة الأخيرة بيروح.`}</p>
+      </div>`;
+    const shareOk = canShareFile(new Blob(['{}'], { type: 'application/json' }));
     return `
       <h2>الإعدادات والنظام</h2>
       <div class="grid g2" style="margin-top:10px">
@@ -431,9 +447,12 @@ export const settings = {
           <p class="muted small">${est ? `${bytes(est.usage)} مستخدمة من ${bytes(est.quota)}` : ''}</p>
           <div class="row" style="margin-top:8px">
             <button class="btn small" id="expJson">تصدير JSON</button>
+            ${shareOk ? '<button class="btn small ghost" id="shareJson">مشاركة النسخة (Drive / واتساب)</button>' : ''}
             <button class="btn small ghost" id="impJson">استيراد JSON</button>
             <button class="btn small ghost" id="persist">تثبيت البيانات</button>
           </div>
+          <p class="muted small" id="backupLine" style="margin-top:8px">${lastLine}</p>
+          ${warn}
           <p class="muted small" style="margin-top:8px">
             النسخة الاحتياطية بتشمل: الفرق واللاعبين والمباريات والمعايرة و<b>التتبع</b> والأحداث والمقاييس والتقارير.
             <b>مش بتشمل ملف الفيديو نفسه</b> (حجمه كبير ومش بيدخل في ملف JSON) — الفيديو بتستورده تاني، والتتبع والأرقام بترجع مع الاستيراد.
@@ -489,10 +508,24 @@ export const settings = {
         } }, { label: 'إلغاء', kind: 'ghost' }],
       });
     });
+    const refreshBackupLine = async () => {
+      const line = $('#backupLine', root); if (!line) return;
+      const st = await db.backupState();
+      if (st?.lastAt) line.textContent = `آخر نسخة احتياطية: ${dateFmt(st.lastAt)}${st.method === 'share' ? ' (مشاركة)' : ' (تنزيل)'}`;
+    };
     $('#expJson', root)?.addEventListener('click', async () => {
-      const dump = await db.exportAll();
-      download(`fis-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(dump, null, 2), 'application/json');
+      await backupDownload();
+      await refreshBackupLine();
       toast('تم تصدير نسخة — من غير ملف الفيديو', 'ok');
+    });
+    $('#shareJson', root)?.addEventListener('click', async () => {
+      try {
+        const how = await backupShare();
+        toast(how === 'share' ? 'النسخة اتعملت واتفتح شيت المشاركة' : 'المتصفح مبيشاركش ملفات — النسخة اتحفظت في التنزيلات', how === 'share' ? 'ok' : 'warn');
+      } catch (e) {
+        toast(e?.name === 'AbortError' ? 'اتلغت المشاركة — مفيش نسخة اتعملت' : 'تعذر عمل النسخة: ' + e.message, e?.name === 'AbortError' ? 'warn' : 'err');
+      }
+      await refreshBackupLine();
     });
     $('#impJson', root)?.addEventListener('click', () => {
       const inp = el('input', { type: 'file', accept: '.json' });
