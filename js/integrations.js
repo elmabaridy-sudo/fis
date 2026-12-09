@@ -116,6 +116,7 @@ export const SEED = [
 
 // Adapter contract. A real adapter implements test() against the vendor API and
 // fetch() for data. None ship enabled: they need credentials the club owns.
+// unused — kept for future integration, see docs/DEAD-CODE-AUDIT.md
 export function makeAdapter(kind = 'rest') {
   return {
     kind,
