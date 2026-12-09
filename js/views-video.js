@@ -11,7 +11,7 @@ import { estimateMotion } from './core/cammotion.js';
 import { Detector } from './core/yolo.js';
 import { qualityFromSamples, qualityText } from './core/qcheck.js';
 import { deriveEvents, EVENT_TYPES } from './events.js';
-import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire, shirtBlobs, mergeBlobs, restoreBeforeMerge } from './core/playertrack.js';
+import { colorKey, colorMask, blobExtent, trackColorStep, trackMetres, reacquire, shirtBlobs, mergeBlobs, restoreBeforeMerge, keyCoverage } from './core/playertrack.js';
 import { createRun, stepRun, finishRun } from './core/trackrun.js';
 import { tileRects, mergeBallBoxes, classifyBall, ballPath, ballSummary, ballSummaryText, BALL_TILES } from './core/ballpath.js';
 import { shotXg, xgNote, xgTotal, SHOT_TYPES } from './core/xg.js';
@@ -743,6 +743,14 @@ export const video = {
       let box = { x: Math.round(px - boxW / 2), y: Math.round(py - boxH / 2), w: boxW, h: boxH };
       const key = colorKey(f0.rgba, f0.w, f0.h, box);
       if (!key || key.samples < 20) { ptStatus('مفيش لون قميص واضح تحت النقرة — دوس على نص اللاعب.', 'bad'); return; }
+      // A tap on the grass or the crowd gives a colour that covers a big slice of
+      // the frame, and tracking it follows the pitch instead of a player. Say so
+      // instead of reporting a lost player who was never picked up.
+      const cover = keyCoverage(f0.rgba, f0.w, f0.h, key);
+      if (cover > 0.04) {
+        ptStatus(`النقطة دي على ${cover > 0.12 ? 'الخلفية' : 'أرض الملعب'} مش على لاعب (اللون ده مغطي ${(cover * 100).toFixed(0)}٪ من الصورة) — دوس على جسم اللاعب نفسه.`, 'bad');
+        return;
+      }
       const m0 = colorMask(f0.rgba, f0.w, f0.h, key);
       const ext0 = blobExtent(m0, f0.w, f0.h, box);
       if (ext0 && ext0.h >= 8) box = { x: ext0.x, y: ext0.y, w: ext0.w, h: ext0.h };
