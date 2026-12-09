@@ -70,6 +70,7 @@ export function reportHTML(r) {
       <td>${ph ? fmt(ph.maxSpeed, 1) : '—'}</td>
       <td>${ph ? ph.sprints : '—'}</td>
       <td>${ph ? '±' + ph.marginPct + '%' : '—'}</td>
+      <td>${ph ? fmt(ph.lostSeconds ?? 0, 1) : '—'}</td>
       <td>${rating.ok ? esc(rating.reasons.slice(0, 2).join(' · ')) : esc(rating.note ?? 'بيانات غير كافية')}</td>
     </tr>`).join('');
 
@@ -109,11 +110,12 @@ export function reportHTML(r) {
 </div>
 
 <h2>الأداء الفردي</h2>
-<table><thead><tr><th>اللاعب</th><th>المركز</th><th>التقييم</th><th>أحداث</th><th>مسافة (كم)</th><th>أقصى سرعة</th><th>انطلاقات</th><th>هامش</th><th>الأسباب</th></tr></thead>
-<tbody>${playerRows || '<tr><td colspan="9">لا يوجد لاعبون مرتبطون بهذه المباراة</td></tr>'}</tbody></table>
+<table><thead><tr><th>اللاعب</th><th>المركز</th><th>التقييم</th><th>أحداث</th><th>مسافة (كم)</th><th>أقصى سرعة</th><th>انطلاقات</th><th>هامش</th><th>مش محسوب (ث)</th><th>الأسباب</th></tr></thead>
+<tbody>${playerRows || '<tr><td colspan="10">لا يوجد لاعبون مرتبطون بهذه المباراة</td></tr>'}</tbody></table>
 
 <h2>الأداء البدني</h2>
-${teamStats ? `<p>متوسط المسافة ${fmt(teamStats[1].distance / 1000, 2)} كم · متوسط الانطلاقات ${fmt(teamStats[1].sprints, 1)} · هامش الخطأ ±${teamStats[1].margin}%</p>` : '<p class="muted">لا توجد بيانات تتبع بدني.</p>'}
+${teamStats ? `<p>متوسط المسافة ${fmt(teamStats[1].distance / 1000, 2)} كم · متوسط الانطلاقات ${fmt(teamStats[1].sprints, 1)} · هامش الخطأ ±${teamStats[1].margin}%</p>
+<p class="muted">مش محسوب: ${fmt(teamStats[1].lostSeconds ?? 0, 1)} ثانية تتبع مفقود لكل لاعب في المتوسط — المسافة والسرعة مبنيّة على الإطارات اللي اتشافت بس.</p>` : '<p class="muted">لا توجد بيانات تتبع بدني.</p>'}
 ${teamStats ? `<table><thead><tr><th>نوع الجهد</th><th>المتوسط لكل لاعب</th></tr></thead><tbody>${bandRows}</tbody></table>` : ''}
 
 <h2>التحليل التكتيكي</h2>
