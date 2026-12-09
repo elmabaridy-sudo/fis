@@ -929,9 +929,10 @@ export const video = {
       if (oc) drawFrameStrip(oc, steps, ov.width, ov.height);
       // #42: the run ends on the last frame and no timeupdate follows, so the trail and its
       // arrows stayed off the screen until the analyst moved the video. The canvas was empty
-      // (0 non-transparent pixels) right after a run of 70 tracked frames. Draw it here.
-      redrawAtTime();
+      // (0 non-transparent pixels) right after a run of 70 tracked frames. Draw it here, and
+      // only after ptRun is cleared: redrawAtTime() refuses to paint while a run is live.
       ptRun = null;
+      redrawAtTime();
     }
     videoEl?.addEventListener('pointerdown', (e) => {
       if (ptRun || !canvasEl || !canvasEl.width) return;
