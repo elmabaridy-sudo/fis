@@ -247,3 +247,13 @@ export function splitTwo(values) {
   const spread = Math.abs(centers[1] - centers[0]);
   return { ok: spread > 0.04, centers, assign, spread };
 }
+
+// A homography solved on one pixel grid, moved to another grid k times as wide.
+// The matrix maps image pixels to pitch metres, so the input coordinates have to
+// shrink by k before the old matrix sees them: H' = H · diag(1/k, 1/k, 1).
+// Without this, a calibration saved at one canvas width and loaded at another gives
+// distances that are wrong by that factor and still look like ordinary numbers.
+export function rescaleH(H, k) {
+  if (!Array.isArray(H) || H.length !== 9 || !Number.isFinite(k) || k <= 0) return null;
+  return [H[0] / k, H[1] / k, H[2], H[3] / k, H[4] / k, H[5], H[6] / k, H[7] / k, H[8]];
+}
