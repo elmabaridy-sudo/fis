@@ -2,6 +2,7 @@
 import * as db from './db.js';
 import { state, boot as bootState, loadMatch } from './state.js';
 import { $, toast, matchTitle } from './ui.js';
+import { showInAppBar } from './core/env.js';
 import { shouldAutoBackup } from './core/backup-policy.js';
 import { backupDownload } from './backup-io.js';
 import { seedIntegrations } from './integrations.js';
@@ -96,6 +97,10 @@ async function main() {
   } catch (err) {
     document.body.insertAdjacentHTML('afterbegin', `<div class="errbox" style="margin:12px">تعذر فتح قاعدة البيانات: ${err.message}. جرّب متصفح Chrome وامسح بيانات الموقع إذا تكرر.</div>`);
   }
+  // Name the host before the first screen: inside WhatsApp's browser the upload
+  // and camera buttons cannot answer, and the person needs to know why.
+  try { showInAppBar(); } catch { /* the app still runs */ }
+
   window.addEventListener('hashchange', renderRoute);
   await renderRoute();
   autoBackup();
