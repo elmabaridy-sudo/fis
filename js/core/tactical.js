@@ -56,26 +56,38 @@ function describeShape(width, depth, compact) {
 
 // Formation estimate from the average position of each tracked player.
 // players: [{id, label, avg:{x,y}}]; returns lines + a shape string when enough players.
-export function estimateFormation(players, dims = { length: 105, width: 68 }, teamSide = 'right') {
+export function estimateFormation(players, dims = { length: 105, width: 68 }, teamSide = 'right', { gkGapM = 6 } = {}) {
   const pts = players.filter(p => p.avg && Number.isFinite(p.avg.x));
   if (pts.length < 10) {
     return { ok: false, reason: `التشكيل التقديري محتاج 10 لاعبين متتبعين على الأقل — عندك ${pts.length}`, players: pts.length };
   }
   // Normalise so x=0 is always the team's own goal.
   const xs = pts.map(p => (teamSide === 'left' ? dims.length - p.avg.x : p.avg.x));
-  const { centers, assign } = kmeans1d(xs, 3);
+  // #35: GK = the deepest single player, excluded from outfield lines when it fits.
+  // He stands several metres behind the back line, so left in the clustering he
+  // joined the defenders and a 4-3-3 read as 5-3-3. He is dropped only when he is
+  // clearly on his own (gkGapM from the next player), so a compact back line with
+  // no tracked keeper keeps all its players.
+  const order = xs.map((x, i) => ({ x, i })).sort((a, b) => a.x - b.x);
+  const hasGK = pts.length >= 9 && order[1].x - order[0].x > gkGapM;
+  const gkIdx = hasGK ? order[0].i : -1;
+  const field = pts.map((p, i) => ({ p, x: xs[i], i })).filter(o => o.i !== gkIdx);
+  const { centers, assign } = kmeans1d(field.map(o => o.x), 3);
   const lines = [[], [], []];
-  pts.forEach((p, i) => lines[assign[i]].push(p));
+  field.forEach((o, k) => lines[assign[k]].push(o.p));
   const counts = lines.map(l => l.length);
-  // GK = the deepest single player, excluded from outfield lines when it fits.
   const shape = counts.filter(c => c > 0).join('-');
   const gaps = [r1(centers[1] - centers[0]), r1(centers[2] - centers[1])];
   const totalSpread = r1(centers[2] - centers[0]);
   return {
     ok: true, shape, lines: counts, centers: centers.map(r1), gaps, totalSpread,
+    // players = everyone the estimate was made from (keeper included), outfield =
+    // the ones the lines were built from. The screen must not print the size of
+    // the whole track beside a shape computed from one team (#35).
+    players: pts.length, outfield: field.length, gk: hasGK,
     confidence: clamp(pts.length / 10, 0.5, 1),
-    note: pts.length < 10 ? 'التشكيل تقديري: عدد اللاعبين المتتبعين أقل من 10' : null,
-    assignment: Object.fromEntries(pts.map((p, i) => [p.id, assign[i]])),
+    note: hasGK ? 'الحارس مستبعد من خطوط التشكيل' : null,
+    assignment: Object.fromEntries(field.map((o, k) => [o.p.id, assign[k]])),
   };
 }
 
