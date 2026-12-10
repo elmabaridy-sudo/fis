@@ -2765,6 +2765,49 @@ import * as DET from '../js/detect.js';
   ok('the pitch model has one home, not two copies', /corePitchModelPolylines\(dims\)/.test(view));
 }
 
+
+/* ---------- the upload and camera path a phone user actually walks ---------- */
+// Two things were reported from a real phone: the video tab and the camera tab
+// both stopped at "choose a match first", and the buttons that should open a file
+// picker sat behind that wall. These assertions hold the fix in place.
+{
+  const { readFileSync } = await import('node:fs');
+  const read = f => readFileSync(new URL('../' + f, import.meta.url), 'utf8');
+  const video = read('js/views-video.js');
+  const live = read('js/views-live.js');
+  const detect = read('js/views-detect.js');
+  const stateSrc = read('js/state.js');
+  const html = read('index.html');
+  const app = read('js/app.js');
+
+  ok('the video tab opens a session instead of a match list',
+    /if \(!state\.match\) await ensureSession\(\);/.test(video) && !/data-go="matches">المباريات<\/button>'\);\s*\n\s*if \(!state\.video\)/.test(video));
+  ok('the camera tab opens a session instead of a match list', /if \(!state\.match\) await ensureSession\(\);/.test(live));
+  ok('the detection screen opens a session too, so an upload lands somewhere', /if \(!state\.match\) await ensureSession\(\);/.test(detect));
+  ok('a session gets a real name and is marked as a session', /autoSession: true/.test(stateSrc) && /تحليل \$\{d\.toLocaleDateString/.test(stateSrc));
+  ok('the file input is visible, not hidden behind a label', /id="vidFile" accept="video\/\*" style="display:block/.test(video) && !/id="vidFile" accept="video\/\*" style="display:none/.test(video));
+  ok('the in-app browser bar exists and is filled at boot', /id="inappBar"/.test(html) && /showInAppBar\(\)/.test(app));
+
+  // The host detection is a plain function, so it can be measured instead of assumed.
+  const ENV = await import('../js/core/env.js');
+  // Node 22 ships a read-only global navigator, so it is replaced by descriptor.
+  const setNav = v => Object.defineProperty(globalThis, 'navigator', { value: v, configurable: true, writable: true });
+  globalThis.window = { isSecureContext: true };
+  setNav({ userAgent: 'Mozilla/5.0 (Linux; Android 13; SM-A536B) WhatsApp/2.23.1', mediaDevices: { getUserMedia() {} } });
+  ok('WhatsApp\'s browser is named', ENV.inAppBrowser() === 'واتساب', String(ENV.inAppBrowser()));
+  setNav({ userAgent: 'Mozilla/5.0 (Linux; Android 13) Instagram 305.0', mediaDevices: { getUserMedia() {} } });
+  ok('Instagram\'s browser is named', ENV.inAppBrowser() === 'انستجرام');
+  setNav({ userAgent: 'Mozilla/5.0 (Linux; Android 13; SM-A536B) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36', mediaDevices: { getUserMedia() {} } });
+  ok('Chrome is not flagged as an in-app browser', ENV.inAppBrowser() === null);
+  ok('Chrome with a camera has no blocker', ENV.cameraBlocker() === null);
+  setNav({ userAgent: 'Chrome/120' });
+  ok('a browser without getUserMedia is named as the blocker', /مش بيدعم/.test(ENV.cameraBlocker() || ''));
+  globalThis.window = { isSecureContext: false };
+  setNav({ userAgent: 'Chrome/120', mediaDevices: { getUserMedia() {} } });
+  ok('a page that is not https is named as the blocker', /https/.test(ENV.cameraBlocker() || ''));
+  globalThis.window = undefined;
+}
+
 /* ---------- summary ---------- */
 // `--all` prints every assertion with the number it measured, so a claim in the
 // status table can point at the exact line that produced it.
