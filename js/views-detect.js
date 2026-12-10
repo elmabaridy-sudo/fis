@@ -3,7 +3,7 @@
 // كل رقم على هذه الشاشة مقاس على الجهاز اللي شغّلها. لو الكشف أبطأ من الزمن
 // الحقيقي، الشاشة تقول كده صريح بدل ما تدّعي إنها سريعة.
 import * as db from './db.js';
-import { state, loadMatch } from './state.js';
+import { state, loadMatch , ensureSession } from './state.js';
 import { $, toast, empty, fmt, timeFmt, bytes, kpi, download, matchTitle } from './ui.js';
 import { drawBoxes, COCO, MODEL_URL } from './core/yolo.js';
 import { arDigits } from './core/labels.js';
@@ -18,8 +18,7 @@ let rootEl = null;
 export const detect = {
   title: 'الكشف الذكي',
   async render() {
-    if (!state.match) return empty('اختر مباراة أولًا، وبعدها ارفع فيديو المباراة من شاشة تحليل الفيديو.',
-      '<button class="btn" data-go="matches">المباريات</button>');
+    if (!state.match) await ensureSession();
     if (!state.video) return `
       <h2>الكشف الذكي — اللاعبون والكرة من البكسل</h2>
       <div class="card" style="margin-top:10px">
