@@ -1,6 +1,8 @@
 // FIS engine test suite. Runs under node (no browser needed) against the same
 // modules the app ships. Every assertion checks real computation.
 
+import { readFileSync } from 'node:fs';
+
 let pass = 0, fail = 0;
 const results = [];
 function ok(name, cond, detail = '') {
@@ -2806,6 +2808,19 @@ import * as DET from '../js/detect.js';
   setNav({ userAgent: 'Chrome/120', mediaDevices: { getUserMedia() {} } });
   ok('a page that is not https is named as the blocker', /https/.test(ENV.cameraBlocker() || ''));
   globalThis.window = undefined;
+}
+
+/* ---------- matches screen: no dead end when no team exists yet ---------- */
+{
+  const src = readFileSync(new URL('../js/views.js', import.meta.url), 'utf8');
+  ok('matches empty state carries an add-match button inside the screen',
+    /empty\('لا توجد مباريات\.', '<button class="btn" id="addMatchEmpty">أضف مباراة<\/button>'\)/.test(src));
+  ok('the empty-state add button opens the match form',
+    /\$\('#addMatchEmpty', root\)\?\.addEventListener\('click', \(\) => matchForm\(\)\)/.test(src));
+  ok('match form asks for our team name when no team exists yet',
+    src.includes('const needTeam = !teams.length') && src.includes('id="mTeamName"'));
+  ok('match form creates the team before the match instead of stopping',
+    /db\.put\('teams', \{ name: newTeamName, color: '#39d98a' \}\)/.test(src));
 }
 
 /* ---------- summary ---------- */
