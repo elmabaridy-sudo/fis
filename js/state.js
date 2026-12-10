@@ -81,6 +81,30 @@ export async function loadMatch() {
   recompute();
 }
 
+// A person who wants to analyse a clip should not have to build a match first.
+// This creates a named session (with a default team, because a match record needs
+// one) and makes it active, so the upload and camera screens open immediately.
+// It is labelled as a session, never as a real match, and it can be edited later.
+export async function ensureSession() {
+  if (state.match) return state.match;
+  let team = (await db.all('teams'))[0];
+  if (!team) {
+    team = await db.put('teams', { name: 'فريقي', color: '#39d98a', createdAt: new Date().toISOString() });
+    await db.audit('محلل', 'إنشاء فريق افتراضي', 'أول جلسة تحليل');
+  }
+  const d = new Date();
+  const label = `تحليل ${d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' })} ${d.toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' })}`;
+  const rec = await db.put('matches', {
+    teamId: team.id, name: label, home: '', away: '', date: d.toISOString().slice(0, 10),
+    competition: '', venue: '', pitch: { length: 105, width: 68 }, halfBreak: null,
+    autoSession: true, createdAt: d.toISOString(),
+  });
+  await setMatch(rec.id);
+  await loadMatch();
+  await db.audit('محلل', 'جلسة تحليل تلقائية', label);
+  return state.match;
+}
+
 export async function setMatch(id) {
   state.matchId = id;
   await db.put('meta', { k: 'lastMatch', value: id });
