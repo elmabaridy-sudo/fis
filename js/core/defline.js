@@ -1,22 +1,29 @@
-// #17: the defensive line ("آخر لاعب") — the deepest tracked player toward the
-// team's own goal (x = 0) plus everyone within bandM of that depth, frame by
-// frame. Frames with fewer than minPlayers tracked points are skipped, and the
-// refusal names the shortfall instead of returning an empty number.
+// #17: the defensive line ("آخر لاعب") — the deepest outfield tracked player toward
+// the team's own goal (x = 0) plus everyone within bandM of that depth, frame by
+// frame. The goalkeeper is taken out first: he is the deepest player on the pitch
+// but he is not part of the back line (#35). Frames with fewer than minPlayers
+// outfield points are skipped, and the refusal says the line was unreadable
+// instead of blaming the number of tracked players.
 
 import { mean, stdev, percentile } from './math.js';
 
 const r1 = v => Math.round(v * 10) / 10;
 
-export function defensiveLine(series, { minPlayers = 3, bandM = 5 } = {}) {
+export function defensiveLine(series, { minPlayers = 3, bandM = 5, gkGapM = 5 } = {}) {
   const samples = [];
-  let best = 0;
   for (const f of series ?? []) {
-    const pts = f.points ?? [];
-    best = Math.max(best, pts.length);
-    if (pts.length < minPlayers) continue;
-    const deepest = Math.min(...pts.map(p => p.x));
-    const line = pts.filter(p => p.x - deepest <= bandM);
-    if (line.length < 2) continue;
+    // #35: the goalkeeper is the deepest player, but he is not the last defender.
+    // Counting him made the "line" one man deep in every frame, so the metric
+    // returned nothing on every match with a tracked keeper while the message
+    // blamed the number of tracked players. He is dropped when he stands gkGapM
+    // behind everyone else; the line is then built from the outfield players.
+    const pts = (f.points ?? []).slice().sort((a, b) => a.x - b.x);
+    const out = (pts.length >= 5 && pts[1].x - pts[0].x > gkGapM) ? pts.slice(1) : pts;
+    if (out.length < minPlayers) continue;
+    const deepest = out[0].x;
+    const four = out.slice(0, Math.min(4, out.length));
+    const inBand = four.filter(p => p.x - deepest <= bandM);
+    const line = inBand.length >= 2 ? inBand : four.slice(0, Math.min(3, four.length));
     const ys = line.map(p => p.y);
     samples.push({
       t: f.t, x: r1(deepest), y: r1(mean(ys)),
@@ -25,7 +32,7 @@ export function defensiveLine(series, { minPlayers = 3, bandM = 5 } = {}) {
     });
   }
   if (!samples.length) {
-    return { ok: false, reason: `خط الدفاع محتاج ${minPlayers} لاعبين متتبعين في الإطار — أقصى عدد عندك ${best}` };
+    return { ok: false, reason: `خط الدفاع مش مقروء — مفيش ${minPlayers} لاعبين غير الحارس على خط واحد في أي إطار (اتفحص ${(series ?? []).length} إطار)` };
   }
   const xs = samples.map(s => s.x);
   return {
