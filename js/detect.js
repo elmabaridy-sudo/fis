@@ -47,11 +47,41 @@ export function percentile(arr, p) {
 }
 
 // opts: {video, from, to, fps, size, onProgress, shouldStop, onFrame, detector}
+// #59: some files carry no duration in their header (every MediaRecorder blob, and
+// many screen-recorder WebM files), so video.duration is Infinity and the screen
+// used to stop with "جرّب MP4 أو WebM" while the WebM was the file that failed.
+// The browser can still work it out: the buffered range answers for free, and
+// seeking past the end makes it read the whole index.
+export async function resolveDuration(video, { waitMs = 3000 } = {}) {
+  if (Number.isFinite(video?.duration) && video.duration > 0) return video.duration;
+  try {
+    if (video.seekable && video.seekable.length) {
+      const end = video.seekable.end(0);
+      if (Number.isFinite(end) && end > 0) return end;
+    }
+  } catch { /* fall through to the seek probe */ }
+  const probe = new Promise(res => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; res(); } };
+    try {
+      video.addEventListener('durationchange', finish, { once: true });
+      video.addEventListener('timeupdate', finish, { once: true });
+      video.addEventListener('seeked', finish, { once: true });
+    } catch { /* a stub without events falls back to the timeout */ }
+    setTimeout(finish, waitMs);
+  });
+  try { video.currentTime = 1e7; } catch { return 0; }
+  await probe;
+  const d = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+  try { video.currentTime = 0; } catch { /* the caller seeks to its own frame anyway */ }
+  return d;
+}
+
 export async function runDetection(opts) {
   const { video, from = 0, to, fps = 2, size = 320, onProgress, shouldStop, onFrame } = opts;
 
-  let dur = Number.isFinite(video.duration) ? video.duration : 0;
-  if (!dur) throw new Error('لم يتمكن المتصفح من قراءة مدة الفيديو — جرّب ملف MP4 (H.264) أو WebM.');
+  const dur = await resolveDuration(video);
+  if (!dur) throw new Error('مقدرتش أقرا مدة الفيديو — الملف ممكن يكون ناقص أو لسه بيتكتب. جرّب MP4 (H.264) من كاميرا الموبايل.');
 
   const start = Math.max(0, Math.min(from, dur - 0.1));
   let end = Math.min(to ?? dur, dur);
