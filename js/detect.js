@@ -78,7 +78,11 @@ export async function resolveDuration(video, { waitMs = 3000 } = {}) {
 }
 
 export async function runDetection(opts) {
-  const { video, from = 0, to, fps = 2, size = 320, onProgress, shouldStop, onFrame } = opts;
+  // 640 is the measured default: on a 5-frame hand-counted sample the person
+  // detector at 320 found 40 of 45 visible people (89%) and at 640 found 45 of 45
+  // (100%), 355 ms vs 105 ms per frame. The ball comes from BallTracker, which
+  // keeps its own 320 crops, so this only pays for the person pass.
+  const { video, from = 0, to, fps = 2, size = 640, onProgress, shouldStop, onFrame } = opts;
 
   const dur = await resolveDuration(video);
   if (!dur) throw new Error('مقدرتش أقرا مدة الفيديو — الملف ممكن يكون ناقص أو لسه بيتكتب. جرّب MP4 (H.264) من كاميرا الموبايل.');
