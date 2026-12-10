@@ -1,12 +1,13 @@
 // Video workspace: import, pitch calibration, tracking, overlay preview.
 import * as db from './db.js';
-import { state, loadMatch, recompute } from './state.js';
+import { state, loadMatch, recompute, ensureSession } from './state.js';
 import { $, $$, el, toast, modal, fmt, timeFmt, bytes, empty, confBadge, download, matchTitle } from './ui.js';
 import { require as requirePerm } from './access.js';
 import { exportClip, clipSupported } from './clip.js';
 import { homographyDLT, invert3, applyH, rescaleH } from './core/math.js';
 import { calibrationPresets, drawPitch, pitchMapper, pitchModelPolylines as corePitchModelPolylines } from './core/pitch.js';
 import { autoCalibrate } from './core/autocalib.js';
+import { filePickerBlocker } from './core/env.js';
 import { Tracker, toGray, motionCandidates, assignTeams, kitSample } from './tracker.js';
 import { estimateMotion } from './core/cammotion.js';
 import { Detector } from './core/yolo.js';
@@ -179,16 +180,28 @@ let presetPoints = [];
 let tracker = null;
 let seedFrameImage = null;
 
+// One real file input, visible on the screen. A hidden input behind a label is
+// the first thing an in-app browser drops, and then the button looks dead.
+function filePickerHint() {
+  const blocked = filePickerBlocker();
+  return `<label class="field" style="margin-top:10px">أو اختار الملف من هنا مباشرة
+    <input type="file" id="vidFile" accept="video/*" style="display:block;margin-top:6px;width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;background:#0f172a;color:#e6edf7;font-size:15px">
+  </label>
+  ${blocked ? `<div class="errbox" style="margin-top:8px">${blocked} اضغط ⋮ فوق واختار «فتح في Chrome»، وبعدها ارجع لنفس اللينك.</div>` : ''}`;
+}
+
 export const video = {
   title: 'تحليل الفيديو',
   async render() {
-    if (!state.match) return empty('اختر مباراة أولًا.', '<button class="btn" data-go="matches">المباريات</button>');
+    // No match list in the way: a session is created on the spot, named, and the
+    // upload screen opens. It can be attached to a real match afterwards.
+    if (!state.match) await ensureSession();
     if (!state.video) {
       return `<h2>فيديو المباراة</h2>
         <div class="card" style="margin-top:10px">
           <p class="muted small">اختر ملف فيديو المباراة من جهازك. يُحفظ داخل قاعدة البيانات المحلية، ويُستورد مرة واحدة.</p>
           <label class="btn" for="vidFile" style="display:inline-block">تحميل فيديو وتحليله</label>
-          <input type="file" id="vidFile" accept="video/*" style="display:none">
+          ${filePickerHint()}
           <p class="muted small" style="margin-top:8px">بعد الرفع بيبدأ الكشف التلقائي على أول 60 ثانية من غير أي خطوات زيادة.
           نصيحة: فيديو بزاوية ثابتة (كاميرا ثابتة أو حامل) يعطي أفضل معايرة وتتبع.</p>
         </div>`;
@@ -202,7 +215,7 @@ export const video = {
         <div class="card" style="margin-top:10px">
           <p class="small" style="color:#ff8a80">الفيديو المحفوظ «${v.name ?? 'بدون اسم'}» ناقص — الملف مش موجود على الجهاز. ارفعه تاني.</p>
           <label class="btn" for="vidFile" style="display:inline-block">ارفع الفيديو تاني</label>
-          <input type="file" id="vidFile" accept="video/*" style="display:none">
+          ${filePickerHint()}
         </div>`;
     }
     return `
