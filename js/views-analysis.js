@@ -355,9 +355,11 @@ export const tactical = {
             if (!fg.ok) return '';
             const parts = fg.lines.map((line, i) => {
               const mx = line.reduce((a, p) => a + p.x, 0) / line.length;
-              return `خط ${arDigits(i + 1)}: ${arDigits(line.length)} لاعبين · عمق ${fmt(mx)} م`;
+              // each line is one unbreakable chip: the row wraps between lines, never
+              // in the middle of "عمق ٥٨٫٣ م" (#35).
+              return `<span style="white-space:nowrap">خط ${arDigits(i + 1)}: ${arDigits(line.length)} لاعبين · عمق ${fmt(mx)} م</span>`;
             });
-            return `<p class="small" style="margin-top:4px">${parts.join(' · ')}</p>`;
+            return `<p class="small" style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px 10px;line-height:1.9">${parts.join('')}</p>`;
           })()}
           <p class="muted small" style="margin-top:4px">الخطوط المتقطعة المرسومة على الملعب هي خطوط التشكيل التقديري نفسه — مرسومة، مش مكتوبة بس.</p>
           ${(typeof window !== 'undefined' && window.innerWidth < 450) ? '<p class="muted small" style="margin-top:4px">على العرض ده تسميات اللاعبين وأرقام القمصان جوه الملعب اتشالت — بتتصغر تحت ٦ بكسل ومش بتتقري. الخطوط والأرقام كلها مكتوبة فوق.</p>' : ''}` : `<p class="muted small">${f?.reason ?? ''}</p>`}
