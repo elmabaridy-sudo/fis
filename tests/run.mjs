@@ -263,6 +263,65 @@ import * as PIPE from '../js/pipeline.js';
   ok('video pick: a single good row is picked clean', pickedC?.id === 'a' && !pickedC.missingBlob);
   ok('video pick: nothing stored -> null', LOAD.selectVideo([]) === null && LOAD.selectVideo(null) === null);
 
+  // #51: the video screen's import adds a row and keeps the old one, so the pick must be the
+  // newest import, not whichever row the store handed over first.
+  const older = { id: 'old', name: 'a.webm', blob: realBlob, addedAt: '2026-12-09T20:00:00.000Z' };
+  const newer = { id: 'new', name: 'b.webm', blob: realBlob, addedAt: '2026-12-09T21:30:00.000Z' };
+  const pick1 = LOAD.selectVideo([older, newer]);
+  ok('video pick: the newest import wins over an older one', pick1?.id === 'new', JSON.stringify({ got: pick1?.id }));
+  const pick2 = LOAD.selectVideo([newer, older]);
+  ok('video pick: the newest wins whatever order the rows arrive in', pick2?.id === 'new', JSON.stringify({ got: pick2?.id }));
+  const pick3 = LOAD.selectVideo([older, { ...newer, blob: undefined }]);
+  ok('video pick: a newest row with no Blob does not beat an older playable one', pick3?.id === 'old', JSON.stringify({ got: pick3?.id }));
+  const pick4 = LOAD.selectVideo([older, { ...newer, addedAt: undefined, createdAt: '2026-12-09T22:00:00.000Z' }]);
+  ok('video pick: createdAt breaks a tie when addedAt is missing', pick4?.id === 'new', JSON.stringify({ got: pick4?.id }));
+
+  // #53: a hole in the track is not a run. The bridge used to allow a full second, so a
+  // 7-frame hole at 12 fps became one straight segment: distance across movement nobody saw,
+  // and its speed went into maxSpeed. Both rules are checked on the same series.
+  {
+    const fps = 12, dt = 1 / fps;
+    const mk = (t, x) => ({ t, pos: { p: [x, 10, 0.9] } });
+    const frames = [mk(0, 0), mk(dt, 0.2), mk(2 * dt, 0.4), mk(2 * dt + 0.667, 3.4), mk(3 * dt + 0.667, 3.6)];
+    const ph = MET.computePhysical({ fps, players: [{ id: 'p', team: 'A' }], frames });
+    const one = ph.perPlayer.p;
+    ok('gap: a 0.67 s hole is counted as a gap', one.gaps === 1, JSON.stringify({ gaps: one.gaps, lostSeconds: one.lostSeconds }));
+    ok('gap: the hole is reported in seconds', Math.abs(one.lostSeconds - 0.667) < 0.01, JSON.stringify({ lostSeconds: one.lostSeconds }));
+    // the only movement left is the 0.2 m steps; the 3 m across the hole is not distance
+    ok('gap: distance across the hole is not added', Math.abs(one.distance - 0.6) < 0.05, JSON.stringify({ distance: one.distance }));
+    // maxSpeed is km/h: the real steps are 0.2 m / (1/12 s) = 2.4 m/s = 8.6 km/h. The jump
+    // would be 3 m / 0.667 s = 4.5 m/s = 16.2 km/h and must not appear.
+    ok('gap: maxSpeed is not set by the jump across the hole', one.maxSpeed < 10, JSON.stringify({ maxSpeed: one.maxSpeed }));
+  }
+
+  // #55: two kinds of lost frame are not the same thing. On screen but unmatched is a real
+  // tracking miss; out of the picture is not held against him. The split has to survive the
+  // merge, or a player who left the frame reads as badly tracked.
+  {
+    const H = [1, 0, 0, 0, 1, 0, 0, 0, 1];   // identity homography: pixels in, pixels out
+    const st = (lost, onScreen) => ({ x: 10, y: 10, w: 20, h: 40, lost, onScreen, shift: null });
+    const steps = [st(false), st(false), st(false), st(true, true), st(true, false), st(true, false)];
+    const m1 = TM.mergeRun([], steps, { t0: 0, fps: 12, H, pid: 'p1' });
+    ok('lost split: seen frames are counted', m1.player.seen === 3, JSON.stringify(m1.player));
+    ok('lost split: on-screen misses are a tracking miss', m1.player.lost === 1, JSON.stringify(m1.player));
+    ok('lost split: out-of-picture frames are not a miss', m1.player.away === 2, JSON.stringify(m1.player));
+    ok('lost split: the old merged number is gone', m1.player.skipped === undefined, JSON.stringify(m1.player));
+  }
+
+  // #58: frames a human placed must stay identifiable, so a distance built by hand is not
+  // reported as if a tracker produced it.
+  {
+    const H = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    const st = { x: 10, y: 10, w: 20, h: 40, lost: false, shift: null };
+    const m2 = TM.mergeRun([], [st, st, st], { t0: 0, fps: 12, H, pid: 'p1' });
+    const marked = m2.frames.filter(f => f.src && f.src.p1 === 'manual').length;
+    ok('manual provenance: every written frame is marked manual', marked === 3, JSON.stringify({ marked, frames: m2.frames.length }));
+    const mixed = [{ t: 0, pos: { p1: [1, 1, 0.9] } }, { t: 0.5, pos: { p1: [2, 2, 0.9] } }];
+    const m3 = TM.mergeRun(mixed, [st], { t0: 0, fps: 12, H, pid: 'p1' });
+    const share = m3.frames.filter(f => f.src && f.src.p1 === 'manual').length / m3.frames.length;
+    ok('manual provenance: a mixed track reports a share below 1', share > 0 && share < 1, JSON.stringify({ share, frames: m3.frames.length }));
+  }
+
   const acc = CAM.accumulateMotion([m, m, m]);
   near('camera motion: three moves accumulate', acc.x, 15, 1.5, ' px');
   const broken = CAM.accumulateMotion([m, { ok: false }]);
@@ -375,7 +434,41 @@ import * as PIPE from '../js/pipeline.js';
   ok('defensive line holds 4 players', dl.ok && Math.abs(dl.linePlayers - 4) < 0.6, `n=${dl.linePlayers}`);
   ok('defensive line span ~48 m', dl.ok && Math.abs(dl.span - 48) < 5, `span=${dl.span}`);
   ok('defensive line refuses 2 players', !defensiveLine([{ t: 0, points: [{ id: 'a', x: 10, y: 10 }, { id: 'b', x: 11, y: 12 }] }]).ok);
-  ok('defensive line reason names the shortfall', /محتاج 3/.test(defensiveLine([]).reason ?? ''));
+  const emptyDl = defensiveLine([]);
+  ok('defensive line refuses an empty series', !emptyDl.ok);
+  // #35: the refusal must not blame the number of tracked players. That was the old
+  // message and it was wrong: the line was unreadable because the goalkeeper was
+  // counted as its deepest man, not because eleven players were too few.
+  ok('refusal says the line is unreadable, not that players are missing',
+    /مش مقروء/.test(emptyDl.reason ?? '') && !/أقصى عدد/.test(emptyDl.reason ?? ''), emptyDl.reason);
+
+  // #35: a tracked goalkeeper stands behind the back four. He must not become the
+  // defensive line, and he must not be counted inside the formation's lines.
+  const blockTrack = rows => {
+    const fr = [];
+    for (let i = 0; i < 40; i++) {
+      const pos = {};
+      rows.forEach(([id, x, y]) => { pos[id] = [x + Math.sin(i / 5) * 0.4, y, 0.9]; });
+      fr.push({ t: i * 0.2, pos });
+    }
+    return { fps: 5, players: rows.map(([id]) => ({ id, team: 'A' })), frames: fr };
+  };
+  const rows433 = [['gk', 6, 34], ['d1', 22, 10], ['d2', 22, 26], ['d3', 22, 42], ['d4', 22, 58],
+    ['m1', 40, 18], ['m2', 40, 34], ['m3', 40, 50], ['f1', 58, 14], ['f2', 58, 34], ['f3', 58, 54]];
+  const tGK = blockTrack(rows433);
+  const dlGK = defensiveLine(TAC.shapeSeries(tGK, rows433.map(r => r[0])));
+  ok('defensive line reads through a tracked keeper', dlGK.ok && Math.abs(dlGK.depth - 22) < 2, `depth=${dlGK.depth}`);
+  ok('keeper is not on the defensive line', dlGK.ok && !dlGK.samples.some(s => s.players.includes('gk')));
+  const fGK = TAC.estimateFormation(Object.entries(TAC.averagePositions(tGK)).map(([id, avg]) => ({ id, avg })));
+  ok('4-3-3 with a tracked keeper reads 4-3-3', fGK.ok && fGK.shape === '4-3-3', fGK.shape ?? fGK.reason);
+  ok('keeper flagged, tracked players still counted', fGK.gk === true && fGK.players === 11 && fGK.outfield === 10,
+    `players=${fGK.players} outfield=${fGK.outfield}`);
+  const rowsNoGK = rows433.slice(1);
+  const fNoGK = TAC.estimateFormation(Object.entries(TAC.averagePositions(blockTrack(rowsNoGK))).map(([id, avg]) => ({ id, avg })));
+  ok('10 outfield players keep all ten and flag no keeper', fNoGK.ok && fNoGK.shape === '4-3-3' && fNoGK.gk === false,
+    `${fNoGK.shape} gk=${fNoGK.gk}`);
+  const dl3 = defensiveLine([{ t: 0, points: [{ id: 'a', x: 20, y: 10 }, { id: 'b', x: 21, y: 34 }, { id: 'c', x: 22, y: 58 }] }]);
+  ok('three tracked players still give a line', dl3.ok && dl3.linePlayers === 3, `n=${dl3.linePlayers}`);
   // it must follow the deepest player, not a fixed value: push the whole block 10 m
   // toward its own goal (x - 10) and the line has to move with it.
   const shifted = defensiveLine(TAC.shapeSeries({
