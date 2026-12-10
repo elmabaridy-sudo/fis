@@ -2674,6 +2674,97 @@ import * as DET from '../js/detect.js';
     /٤٥\/٤٥/.test(view) && /٤٠\/٤٥/.test(view));
 }
 
+
+/* ---------- automatic calibration from the pitch markings ---------- */
+// The metric has to be right both ways before anything uses it: it must come out
+// high on a calibration that is correct and low on one that is not. The frames
+// here are drawn through a known homography, so the true answer is known exactly.
+{
+  const AC = await import('../js/core/autocalib.js');
+  const W = 640, H = 360, dims = { length: 105, width: 68 };
+  const imgCorners = [{ x: 60, y: 40 }, { x: 580, y: 40 }, { x: 760, y: 330 }, { x: -120, y: 330 }];
+  const pitchCorners = [{ x: 0, y: 0 }, { x: 105, y: 0 }, { x: 105, y: 68 }, { x: 0, y: 68 }];
+  const Hi = M.homographyDLT(pitchCorners, imgCorners);
+  const Htrue = M.invert3(Hi.H);
+  // A grass frame with the pitch model painted through Hi, brush 1 px.
+  const renderPitch = () => {
+    const data = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      data[i] = 42; data[i + 1] = 96 + ((x * 5 + y * 3) % 9); data[i + 2] = 52; data[i + 3] = 255;
+    }
+    const paint = (x, y) => {
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = Math.round(x) + dx, yy = Math.round(y) + dy;
+        if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+        const k = (yy * W + xx) * 4;
+        data[k] = 245; data[k + 1] = 245; data[k + 2] = 245; data[k + 3] = 255;
+      }
+    };
+    for (const poly of P.pitchModelPolylines(dims)) {
+      for (let i = 0; i + 1 < poly.length; i++) {
+        const a = M.applyH(Hi.H, { x: poly[i][0], y: poly[i][1] });
+        const b = M.applyH(Hi.H, { x: poly[i + 1][0], y: poly[i + 1][1] });
+        if (!a || !b) continue;
+        const n = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y));
+        for (let k = 0; k <= n; k++) { const f = k / n; paint(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f); }
+      }
+    }
+    return { data, width: W, height: H };
+  };
+  const img = renderPitch();
+  const mk = AC.frameMarkings(img);
+  ok('markings are found on a frame whose lines are known', mk.segments.length >= 5 && mk.quality.usable,
+    `${mk.segments.length} segments, turf ${mk.turfShare}, usable ${mk.quality.usable}`);
+
+  const trueCov = AC.calibCoverage({ H: Htrue, dims, segments: mk.segments, width: W, height: H });
+  ok('a correct calibration matches the paint', trueCov.ok && trueCov.coverage >= 0.6 && trueCov.linesHit >= 3,
+    `${trueCov.hits}/${trueCov.samples} = ${trueCov.coverage}, lines ${trueCov.linesHit}/${trueCov.lines}, mean ${trueCov.meanDist} px`);
+
+  const off = imgCorners.map(p => ({ x: p.x + 15, y: p.y - 10 }));
+  const Hwrong = M.invert3(M.homographyDLT(pitchCorners, off).H);
+  const wrongCov = AC.calibCoverage({ H: Hwrong, dims, segments: mk.segments, width: W, height: H });
+  ok('a 15-pixel-wrong calibration fails the same check', wrongCov.coverage <= 0.3 && trueCov.coverage - wrongCov.coverage >= 0.3,
+    `wrong ${wrongCov.hits}/${wrongCov.samples} = ${wrongCov.coverage} vs right ${trueCov.coverage}`);
+
+  // Refinement has to move wrong points towards the truth, and leave right ones alone.
+  const errOf = pts => pts.reduce((a, p, i) => a + Math.hypot(p.x - imgCorners[i].x, p.y - imgCorners[i].y), 0) / 4;
+  const bad = [{ x: 75, y: 52 }, { x: 566, y: 30 }, { x: 745, y: 344 }, { x: -134, y: 318 }];
+  const ref = AC.refineCalib({ corners: bad, targets: pitchCorners, segments: mk.segments, width: W, height: H, dims });
+  ok('refinement pulls wrong points onto the paint', ref.ok && errOf(ref.corners) <= errOf(bad) * 0.5 && ref.after.coverage >= 0.55,
+    `corner error ${round(errOf(bad))} -> ${round(errOf(ref.corners))} px, coverage ${ref.after.coverage}`);
+
+  const onTrue = AC.autoCalibrate({ img, corners: imgCorners, targets: pitchCorners, dims });
+  ok('a calibration that is already right is not moved', onTrue.ok && onTrue.applied === false && onTrue.meanMove <= 1,
+    `applied ${onTrue.applied}, gain ${onTrue.gain}, moved ${onTrue.meanMove} px`);
+
+  const fixed = AC.autoCalibrate({ img, corners: bad, targets: pitchCorners, dims });
+  ok('a wrong calibration is corrected and the gain is reported', fixed.ok && fixed.applied === true && fixed.gain >= 0.3,
+    `gain ${fixed.gain}, ${fixed.before.coverage} -> ${fixed.after.coverage}, moved ${fixed.meanMove} px`);
+
+  const blank = { data: new Uint8ClampedArray(W * H * 4).fill(120), width: W, height: H };
+  const none = AC.autoCalibrate({ img: blank, corners: imgCorners, targets: pitchCorners, dims });
+  ok('a frame with no markings says so instead of guessing', none.ok === false && /خطوط/.test(none.reason),
+    `reason: ${none.reason}`);
+
+  // The centre circle is a curve; the line detector cannot find it, so counting
+  // it would measure the detector rather than the calibration.
+  ok('the curved model line is not counted against a straight-line detector',
+    P.pitchModelPolylines(dims, { circle: false }).length === P.pitchModelPolylines(dims).length - 1);
+}
+
+
+// The screen must actually call the check; a number that only exists in a test
+// file tells nobody anything.
+{
+  const { readFileSync } = await import('node:fs');
+  const view = readFileSync(new URL('../js/views-video.js', import.meta.url), 'utf8');
+  ok('the calibration screen runs the markings check and keeps its result',
+    /autoCalibrate\(\{/.test(view) && /canvasEl\._H = Huse;/.test(view));
+  ok('the calibration screen draws the corrected points', /calibPts = ac\.corners\.map/.test(view));
+  ok('the pitch model has one home, not two copies', /corePitchModelPolylines\(dims\)/.test(view));
+}
+
 /* ---------- summary ---------- */
 // `--all` prints every assertion with the number it measured, so a claim in the
 // status table can point at the exact line that produced it.
