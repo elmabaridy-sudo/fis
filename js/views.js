@@ -231,11 +231,12 @@ export const matches = {
               ${m.id === state.matchId ? '<span class="badge ok">النشطة</span>' : ''}
               <button class="link" data-del="${m.id}">حذف</button>
             </div>
-          </div>`).join('') : empty('لا توجد مباريات.')}
+          </div>`).join('') : empty('لا توجد مباريات.', '<button class="btn" id="addMatchEmpty">أضف مباراة</button>')}
       </div>`;
   },
   mount(root) {
     $('#addMatch', root)?.addEventListener('click', () => matchForm());
+    $('#addMatchEmpty', root)?.addEventListener('click', () => matchForm());
     $$('.item', root).forEach(it => it.addEventListener('click', async e => {
       if (e.target.dataset.del) {
         e.stopPropagation();
@@ -269,13 +270,13 @@ async function deleteMatch(id) {
 
 async function matchForm() {
   const teams = await db.all('teams');
-  if (!teams.length) { toast('أنشئ فريقًا أولًا', 'warn'); return; }
+  const needTeam = !teams.length; // no team yet: ask for our team's name here and create it with the match
   const today = new Date().toISOString().slice(0, 10);
   modal({
     title: 'مباراة جديدة',
     body: `
       <div class="row">
-        <label class="field">فريقنا<select id="mTeam">${teams.map(t => `<option value="${t.id}">${t.name}</option>`).join('')}</select></label>
+        ${needTeam ? '<label class="field">اسم فريقك<input id="mTeamName" placeholder="اسم فريقك"></label>' : `<label class="field">فريقنا<select id="mTeam">${teams.map(t => `<option value="${t.id}">${t.name}</option>`).join('')}</select></label>`}
         <label class="field">الخصم<input id="mAway" placeholder="اسم الفريق المنافس"></label>
       </div>
       <div class="row">
@@ -294,15 +295,20 @@ async function matchForm() {
         // Snapshot every field synchronously: the modal may close before awaits resolve.
         const away = ($('#mAway')?.value ?? '').trim();
         if (!away) { toast('اسم الخصم مطلوب', 'err'); return false; }
-        const teamId = $('#mTeam').value;
+        const newTeamName = needTeam ? ($('#mTeamName')?.value ?? '').trim() : '';
+        if (needTeam && !newTeamName) { toast('اسم فريقك مطلوب', 'err'); return false; }
+        let teamId = needTeam ? null : $('#mTeam').value;
         const f = {
           date: $('#mDate').value, competition: ($('#mComp')?.value ?? '').trim(),
           venue: ($('#mVenue')?.value ?? '').trim(),
           len: Number($('#mL')?.value) || 105, wid: Number($('#mW')?.value) || 68,
           half: $('#mHalf')?.value ? Number($('#mHalf').value) : null,
         };
-        const team = await db.get('teams', teamId);
+        const team = needTeam
+          ? await db.put('teams', { name: newTeamName, color: '#39d98a' })
+          : await db.get('teams', teamId);
         if (!team) { toast('الفريق غير موجود', 'err'); return false; }
+        teamId = team.id;
         const rec = await db.put('matches', {
           teamId, home: team.name, away, date: f.date, competition: f.competition,
           venue: f.venue,
