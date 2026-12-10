@@ -332,7 +332,7 @@ export const tactical = {
       ${calibBanner(state.pitchShare)}
 
       <div class="grid g4" style="margin-top:10px">
-        ${kpi('التشكيل التقديري', f?.ok ? f.shape : '—', f?.ok ? `${f.players ?? state.track.players.length} لاعب متتبع · ${f.note ?? ''}` : (f?.reason ?? ''))}
+        ${kpi('التشكيل التقديري', f?.ok ? f.shape : '—', f?.ok ? `${f.players ?? '—'} لاعب متتبع · ${f.note ?? ''}` : (f?.reason ?? ''))}
         ${kpi('عرض الفريق', shape ? fmt(shape.width) + ' م' : '—')}
         ${kpi('عمق الفريق', shape ? fmt(shape.depth) + ' م' : '—')}
         ${kpi('التراص', shape ? fmt(shape.compactness) + ' م' : '—')}
@@ -347,7 +347,20 @@ export const tactical = {
           <h3>متوسط المواضع والخطوط</h3>
           <canvas id="avgPitch" class="pitch" width="820" height="530"></canvas>
           ${f?.ok ? `<p class="muted small" style="margin-top:6px">الخطوط: ${f.lines.join(' - ')} · المسافات بين الخطوط: ${f.gaps.join(' م / ')} م</p>
-          <p class="muted small" style="margin-top:4px">الخطوط المتقطعة المرسومة على الملعب هي خطوط التشكيل التقديري نفسه — مرسومة، مش مكتوبة بس.</p>` : `<p class="muted small">${f?.reason ?? ''}</p>`}
+          ${(() => {
+            // #35: the labels drawn inside the pitch cannot be read on a phone
+            // (an 11 px plate inside an 820 px canvas shown at 345 px renders at
+            // ~4.6 px). The same facts are written here, in HTML, at any width.
+            const fg = formationGeometry(f, state.averagePositions ?? {});
+            if (!fg.ok) return '';
+            const parts = fg.lines.map((line, i) => {
+              const mx = line.reduce((a, p) => a + p.x, 0) / line.length;
+              return `خط ${arDigits(i + 1)}: ${arDigits(line.length)} لاعبين · عمق ${fmt(mx)} م`;
+            });
+            return `<p class="small" style="margin-top:4px">${parts.join(' · ')}</p>`;
+          })()}
+          <p class="muted small" style="margin-top:4px">الخطوط المتقطعة المرسومة على الملعب هي خطوط التشكيل التقديري نفسه — مرسومة، مش مكتوبة بس.</p>
+          ${(typeof window !== 'undefined' && window.innerWidth < 450) ? '<p class="muted small" style="margin-top:4px">على العرض ده تسميات اللاعبين وأرقام القمصان جوه الملعب اتشالت — بتتصغر تحت ٦ بكسل ومش بتتقري. الخطوط والأرقام كلها مكتوبة فوق.</p>' : ''}` : `<p class="muted small">${f?.reason ?? ''}</p>`}
         </div>
         <div class="card">
           <h3>عرض وعمق الفريق عبر الوقت</h3>
@@ -430,7 +443,7 @@ export const tactical = {
           ${shape?.line?.ok ? `<li>خط الدفاع (آخر لاعب) عند ${fmt(shape.line.depth)} م من مرماه (تذبذب ${fmt(shape.line.depthSd)} م)، وعلى الخط ${shape.line.linePlayers} لاعب بعرض ${fmt(shape.line.span)} م.</li>` : (shape?.line?.reason ? `<li>${shape.line.reason}</li>` : '')}
 
           ${shape ? `<li>عرض ${fmt(shape.width)} م ± ${fmt(shape.widthSd)} — ${shape.width > 42 ? 'فريق يلعب بعرض كبير ويستغل الأطراف' : 'فريق يلعب بمساحة ضيقة ويميل للعمق'}.</li>` : ''}
-          ${f?.ok ? `<li>تقدير التشكيل ${f.shape} من متوسط مواضع ${f.players ?? state.track.players.length} لاعبًا متتبعًا.</li>` : ''}
+          ${f?.ok ? `<li>تقدير التشكيل ${f.shape} من متوسط مواضع ${f.players ?? '—'} لاعبًا متتبعًا${f.gk ? ' (الحارس مش داخل في الخطوط)' : ''}.</li>` : ''}
           ${state.occupancy ? `<li>تغطية المساحات ${state.occupancy.coveragePct}% من خلايا الملعب، وثلث هجومي ${state.occupancy.third.att}%.</li>` : ''}
         </ul>
       </div>`;
@@ -439,6 +452,13 @@ export const tactical = {
     const cv = $('#avgPitch', root);
     if (cv) {
       const c = cv.getContext('2d');
+      // #35: on a 390 px phone the 820 px canvas is drawn 345 px wide (scale 0.42),
+      // so an 11 px label plate lands at ~4.6 px and a 13 px shirt number at ~5.5 px.
+      // Below 450 px the plates and the numbers inside the discs are dropped; the
+      // same facts (lines, counts, depth per line) are printed under the drawing in
+      // HTML, which does not scale with the canvas.
+      const cw = cv.clientWidth || cv.width;
+      const narrow = cw > 0 && cw < 450;
       drawPitch(c, cv.width, cv.height, dims(), { showGrid: false });
       const m = pitchMapper(cv.width, cv.height, dims());
       const ap = state.averagePositions ?? {};
@@ -480,18 +500,21 @@ export const tactical = {
           if (line.length > 1) {
             c.beginPath();
             line.forEach((p, j) => (j ? c.lineTo(m.X(p.x), m.Y(p.y)) : c.moveTo(m.X(p.x), m.Y(p.y))));
-            c.strokeStyle = cols[i] ?? '#9aa4b2'; c.lineWidth = 3; c.setLineDash([9, 7]); c.stroke(); c.setLineDash([]);
+            c.strokeStyle = cols[i] ?? '#9aa4b2'; c.lineWidth = narrow ? 4 : 3; c.setLineDash([9, 7]); c.stroke(); c.setLineDash([]);
           }
         });
       }
 
       for (const d of discs) {
-        c.beginPath(); c.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        const R = narrow ? 14 : d.r;
+        c.beginPath(); c.arc(d.x, d.y, R, 0, Math.PI * 2);
         c.fillStyle = d.color; c.fill();
-        c.font = 'bold 13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-        c.lineWidth = 3; c.strokeStyle = 'rgba(4,18,11,.9)';
-        c.strokeText(d.num, d.x, d.y);
-        c.fillStyle = '#ffffff'; c.fillText(d.num, d.x, d.y);
+        if (!narrow) {
+          c.font = 'bold 13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+          c.lineWidth = 3; c.strokeStyle = 'rgba(4,18,11,.9)';
+          c.strokeText(d.num, d.x, d.y);
+          c.fillStyle = '#ffffff'; c.fillText(d.num, d.x, d.y);
+        }
       }
       const plate = (box, text, color) => {
         c.fillStyle = 'rgba(7,12,20,.88)';
@@ -502,18 +525,18 @@ export const tactical = {
         c.textAlign = 'left'; c.textBaseline = 'middle';
         c.fillText(text, box.x + 3, box.y + box.h / 2 + 0.5);
       };
-      for (const d of discs) {
+      if (!narrow) for (const d of discs) {
         const b = at(d.id);
         if (b) plate(b, d.label, d.team === 'A' ? '#cfe3ff' : '#bcd8ff');
       }
-      if (fg.ok) {
+      if (fg.ok && !narrow) {
         const cols = ['#7ee2b8', '#8fc4ff', '#ffd166'];
         lineTexts.forEach((lt, i) => {
           const b = at('line' + i);
           if (b) plate(b, lt.txt, cols[i] ?? '#cfe3ff');
         });
       }
-      const clash = labelCollisions(items, placed);
+      const clash = narrow ? 0 : labelCollisions(items, placed);
       if (clash) {
         c.fillStyle = '#f0b429'; c.font = 'bold 11px sans-serif';
         c.textAlign = 'left'; c.textBaseline = 'bottom';
