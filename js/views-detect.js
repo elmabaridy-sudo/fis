@@ -44,8 +44,8 @@ export const detect = {
         <div class="row" style="margin-top:8px">
           <label class="field">الجودة
             <select id="dmSize">
-              <option value="320" selected>سريع — 320</option>
-              <option value="640">دقيق — 640</option>
+              <option value="640" selected>دقيق — 640 (افتراضي · ٤٥/٤٥ لاعب في عيّنة القياس)</option>
+              <option value="320">سريع — 320 (٤٠/٤٥ لاعب · أسرع ×٣)</option>
             </select></label>
           <label class="field">إطارات/ثانية
             <select id="dmFps"><option value="1">1</option><option value="2" selected>2</option><option value="5">5</option></select></label>
@@ -53,7 +53,7 @@ export const detect = {
           <label class="field">إلى (ث)<input id="dmTo" type="number" min="0" step="1"></label>
         </div>
         <p class="muted small" style="margin-top:6px">الحد الأقصى ${MAX_CLIP_SECONDS} ثانية في المرة الواحدة (حتى ${MAX_FRAMES} إطار).
-        للحصول على دقة أعلى على الكرة استخدم 640 و5 إطارات/ثانية، بس هيكون أبطأ.</p>
+        قياس بالعين على ٥ إطارات: 640 لقى ٤٥ من ٤٥ لاعب ظاهر، و320 لقى ٤٠ من ٤٥ (سايب الحارس الواقع ولاعبين بعاد). 640 بيكلف ٣٥٥ م.ث/إطار مقابل ١٠٥ لـ320.</p>
         <div class="row" style="margin-top:8px">
           <button class="btn" id="dmRun">ابدأ الكشف</button>
           <button class="btn small danger" id="dmStop" hidden>إيقاف</button>
@@ -127,7 +127,7 @@ export const detect = {
       if (last) renderResult(root, last);
       if (auto) {
         $('#dmLive', root).textContent = 'تحليل تلقائي بعد الرفع…';
-        startRun(root, { size: 320, fps: 2, from: 0, to: Math.min(MAX_CLIP_SECONDS, d || 60), auto: true });
+        startRun(root, { size: 640, fps: 2, from: 0, to: Math.min(MAX_CLIP_SECONDS, d || 60), auto: true });
       }
     });
     videoEl.addEventListener('error', () => toast('تعذر تشغيل الفيديو في هذا المتصفح — جرّب MP4 (H.264) أو WebM', 'err', 7000));
