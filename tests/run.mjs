@@ -2656,6 +2656,24 @@ import * as DET from '../js/detect.js';
     /s\.reason === 'refind'/.test(vv) && /#4aa8ff/.test(vv));
 }
 
+/* ---------- person-detection input size (hand-counted recall sample) ---------- */
+// Evidence: 5 stills from the U16 clip at 960x540, players counted by eye
+// (6, 10, 9, 9, 11 = 45 visible people). The shipped person detector at 320
+// returned 4, 9, 8, 9, 10 = 40; at 640 it returned 6, 10, 9, 9, 11 = 45.
+// These guards keep the default at the size that measurement chose, so a later
+// edit cannot quietly drop back to the cheaper, lossier pass.
+{
+  const { readFileSync } = await import('node:fs');
+  const det = readFileSync(new URL('../js/detect.js', import.meta.url), 'utf8');
+  const view = readFileSync(new URL('../js/views-detect.js', import.meta.url), 'utf8');
+  const defLine = (det.match(/from = 0, to, fps = 2, size = (\d+)/) || [])[1] || '';
+  ok('runDetection defaults to the 640 person pass that measured 45/45', defLine === '640', defLine);
+  ok('the auto run after an upload uses 640, not 320', /startRun\(root, \{ size: 640/.test(view));
+  ok('the quality select offers 640 as the selected default', /<option value="640" selected>/.test(view));
+  ok('the quality select carries the measured recall of both sizes',
+    /٤٥\/٤٥/.test(view) && /٤٠\/٤٥/.test(view));
+}
+
 /* ---------- summary ---------- */
 // `--all` prints every assertion with the number it measured, so a claim in the
 // status table can point at the exact line that produced it.
