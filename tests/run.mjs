@@ -44,6 +44,23 @@ import * as TM from '../js/core/trackmerge.js';
 import * as KC from '../js/core/kitclass.js';
 import * as VD from '../js/views-detect.js';
 import * as PIPE from '../js/pipeline.js';
+import * as DET from '../js/detect.js';
+
+/* ---------- 0. video duration (#59) ---------- */
+{
+  const stub = (dur, seekEnd) => ({
+    duration: dur,
+    seekable: { length: seekEnd ? 1 : 0, end: () => seekEnd },
+    addEventListener: () => {},
+    currentTime: 0,
+  });
+  const plain = await DET.resolveDuration(stub(12.5, 0));
+  ok('duration is read from the file when it is there', plain === 12.5, String(plain));
+  const buffered = await DET.resolveDuration(stub(Infinity, 2.5));
+  ok('a headerless file falls back to the buffered range', buffered === 2.5, String(buffered));
+  const missing = await DET.resolveDuration(stub(Infinity, 0), { waitMs: 40 });
+  ok('no duration anywhere returns 0, never Infinity', missing === 0, String(missing));
+}
 
 /* ---------- 1. math ---------- */
 {
