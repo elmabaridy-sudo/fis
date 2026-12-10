@@ -4,7 +4,8 @@
 // افتراضيًا) لأن موديل YOLOv8n على المتصفح مش أسرع من 25 إطار/ثانية على الموبايل.
 // كل رقم هنا مقاس على الجهاز اللي شغّال، ولو أبطأ من اللحظي الشاشة بتقول كده.
 import * as db from './db.js';
-import { state } from './state.js';
+import { state , ensureSession } from './state.js';
+import { cameraBlocker } from './core/env.js';
 import { $, toast, empty, fmt, bytes, kpi, matchTitle } from './ui.js';
 import { Detector, drawBoxes, COCO } from './core/yolo.js';
 
@@ -21,11 +22,12 @@ let stats = { frames: 0, persons: 0, maxPersons: 0, ballFrames: 0, msSum: 0, msM
 export const live = {
   title: 'الكاميرا المباشرة',
   async render() {
-    if (!state.match) return empty('اختر مباراة أولًا عشان التحليل يتسجل عليها.', '<button class="btn" data-go="matches">المباريات</button>');
+    if (!state.match) await ensureSession();
     return `
       <div class="between"><h2>الكاميرا المباشرة — تحليل لحظي</h2>
         <span class="badge">${matchTitle(state.match)}</span></div>
 
+      ${(() => { const b = cameraBlocker(); return b ? `<div class="errbox" style="margin-bottom:10px">الكاميرا مش هتفتح هنا: ${b}<br>افتح التطبيق في <b>كروم</b> على الأندرويد، أو ارفع فيديو من المعرض:<br><button class="btn small" data-go="video" style="margin-top:6px">شاشة رفع الفيديو</button></div>` : ''; })()}
       <div class="card" style="margin-top:10px">
         <p class="small">الكاميرا بتفتح على جهازك والكشف بيشتغل على <b>إطارات متباعدة</b> (إطار كل ثانية افتراضيًا)
         بدل كل إطارات الفيديو. ده مش بث كامل 25 إطار/ثانية — الموديل على المتصفح مش أسرع من كده على موبايل.
@@ -104,8 +106,10 @@ export const live = {
       } catch (err) {
         console.error(err);
         const why = err?.name === 'NotAllowedError'
-          ? 'الإذن مرفوض: لازم تسمح للمتصفح بالكاميرا من إعدادات الموقع.'
-          : err?.name === 'NotFoundError' ? 'مفيش كاميرا متاحة على الجهاز ده.' : (err?.message || String(err));
+          ? 'الإذن مرفوض. اضغط أيقونة القفل جنب اللينك في كروم ← «أذونات» ← «الكاميرا» ← «سماح» ← أعد تحميل الصفحة، وبعدها اضغط الزرار تاني.'
+          : err?.name === 'NotFoundError' ? 'مفيش كاميرا متاحة على الجهاز ده — ارفع فيديو من المعرض من شاشة «تحليل الفيديو».'
+          : err?.name === 'NotReadableError' ? 'الكاميرا مشغولة بتطبيق تاني. اقفل التطبيق اللي بيستخدمها وجرب تاني.'
+          : (err?.message || String(err));
         stateEl.textContent = 'تعذر فتح الكاميرا: ' + why;
         toast(why, 'err', 8000);
       }
