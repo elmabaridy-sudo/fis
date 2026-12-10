@@ -5,7 +5,8 @@ import { $, $$, el, toast, modal, fmt, timeFmt, bytes, empty, confBadge, downloa
 import { require as requirePerm } from './access.js';
 import { exportClip, clipSupported } from './clip.js';
 import { homographyDLT, invert3, applyH, rescaleH } from './core/math.js';
-import { calibrationPresets, drawPitch, pitchMapper } from './core/pitch.js';
+import { calibrationPresets, drawPitch, pitchMapper, pitchModelPolylines as corePitchModelPolylines } from './core/pitch.js';
+import { autoCalibrate } from './core/autocalib.js';
 import { Tracker, toGray, motionCandidates, assignTeams, kitSample } from './tracker.js';
 import { estimateMotion } from './core/cammotion.js';
 import { Detector } from './core/yolo.js';
@@ -125,20 +126,10 @@ const allow = async (perm, action) => {
 // The pitch model in metres, as polylines, so the calibration screen can project
 // it back onto the frame. That projection is the only real proof that the four
 // tapped points are right: a low RMS only says the points fit each other.
+// The model lives in core/pitch.js now: autocalib.js measures against the same
+// polylines, and two copies of a pitch model would drift apart.
 export function pitchModelPolylines(dims = { length: 105, width: 68 }) {
-  const L = dims.length, W = dims.width, cx = L / 2, cy = W / 2;
-  const segs = [];
-  const rect = (x0, y0, x1, y1) => segs.push([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]);
-  rect(0, 0, L, W);
-  segs.push([[cx, 0], [cx, W]]);
-  rect(0, cy - 20.16, 16.5, cy + 20.16);
-  rect(L - 16.5, cy - 20.16, L, cy + 20.16);
-  rect(0, cy - 9.16, 5.5, cy + 9.16);
-  rect(L - 5.5, cy - 9.16, L, cy + 9.16);
-  const circle = [];
-  for (let i = 0; i <= 48; i++) { const a = (i / 48) * Math.PI * 2; circle.push([cx + 9.15 * Math.cos(a), cy + 9.15 * Math.sin(a)]); }
-  segs.push(circle);
-  return segs;
+  return corePitchModelPolylines(dims);
 }
 
 // A check that can fail, unlike the residual of an exact four-point fit. It
@@ -481,12 +472,38 @@ export const video = {
       // With exactly four points the homography passes through all of them, so the
       // residual is zero whatever you tapped. Showing "0 m" as a quality score
       // would be a number that cannot fail; the drawn pitch is the real check.
+      // The paint on the frame is the one check that can fail, so the four points
+      // are measured against the detected markings and nudged onto them. When the
+      // frame has no markings to measure, the manual calibration stands unchanged
+      // and the screen says why instead of showing a number it cannot back.
+      let Huse = H, lineReport = '';
+      try {
+        const frameCanvas = document.createElement('canvas');
+        frameCanvas.width = canvasEl.width; frameCanvas.height = canvasEl.height;
+        frameCanvas.getContext('2d').drawImage(videoEl, 0, 0, frameCanvas.width, frameCanvas.height);
+        const ac = autoCalibrate({
+          img: frameCanvas.getContext('2d').getImageData(0, 0, frameCanvas.width, frameCanvas.height),
+          corners: calibPts, targets: presetPoints, dims: state.match?.pitch || undefined,
+        });
+        const lineTxt = c => `<b>${c.linesHit}/${c.lines}</b> خط (${Math.round(c.coverage * 100)}٪ من ${c.hits}/${c.samples} عيّنة)`;
+        if (ac.ok && ac.applied) {
+          lineReport = `<br>خطوط الملعب: ${lineTxt(ac.after)} — كانت ${lineTxt(ac.before)}. النقاط اتظبطت ${ac.meanMove} بكسل في المتوسط.`;
+          calibPts = ac.corners.map(p => ({ x: p.x, y: p.y }));
+          Huse = { ok: true, H: ac.H, rms: H.rms };
+        } else if (ac.ok) {
+          lineReport = `<br>خطوط الملعب: ${lineTxt(ac.before)} — مفيش تحسين كفاية، النقاط زي ما هي.`;
+        } else {
+          lineReport = `<br>مش قادر أتحقق من الخطوط: ${ac.reason}. المعايرة اليدوية زي ما هي.`;
+        }
+      } catch (e) { lineReport = `<br>فحص الخطوط فشل: ${e.message}.`; }
+
       const msg = presetPoints.length === 4
-        ? 'النقاط الأربعة اتحسبت. <b>مفيش رقم دقة هنا</b> — أربع نقاط بتعدّي من نفسها دايماً. الدليل هو الخطوط البيضاء على الصورة: لازم تنطبق على خطوط الملعب.'
+        ? 'النقاط الأربعة اتحسبت. <b>مفيش رقم دقة من النقاط نفسها</b> — أربع نقاط بتعدّي من نفسها دايماً. الدليل هو الخطوط البيضاء على الصورة: لازم تنطبق على خطوط الملعب.'
         : `خطأ إعادة الإسقاط: <b>${fmt(H.rms, 2)} م</b> ${H.rms < 1 ? '— معايرة جيدة' : H.rms < 2.5 ? '— مقبولة' : '— ضعيفة، أعد النقر بدقة'}`;
-      $('#calibMsg', root).innerHTML = msg + calibFitReport();
+      $('#calibMsg', root).innerHTML = msg + lineReport + calibFitReport();
       $('#saveCalib', root).disabled = false;
-      canvasEl._H = H;
+      canvasEl._H = Huse;
+      drawFrame();
       if (note) note.textContent = 'الخطوط المرسومة على الصورة هي الملعب المحسوب من نقاطك. لو مش منطبقة على خطوط الملعب الحقيقية، اسحب النقاط لحد ما تنطبق — الخطأ بالأمتار لوحده مش دليل إن المعايرة صح.';
     };
     canvasEl.addEventListener('pointerdown', e => {
