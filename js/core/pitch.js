@@ -160,3 +160,28 @@ export function calibrationPresets(dims = DEFAULT_DIMS) {
       { name: 'خط المنتصف أسفل', x: L / 2, y: W }, { name: 'خط المرمى أسفل', x: 0, y: W }] },
   ];
 }
+
+// The pitch model in metres, as polylines, so a calibration can be projected
+// back onto the frame and measured against the paint. This lives in core
+// because the calibration maths (autocalib.js) and the calibration screen both
+// need the same model: two copies would drift apart.
+// `circle: false` drops the centre circle. The line detector only finds
+// straight runs, so a curve can never match one, and counting it would measure
+// the detector instead of the calibration.
+export function pitchModelPolylines(dims = DEFAULT_DIMS, { circle = true } = {}) {
+  const L = dims.length, W = dims.width, cx = L / 2, cy = W / 2;
+  const segs = [];
+  const rect = (x0, y0, x1, y1) => segs.push([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]);
+  rect(0, 0, L, W);
+  segs.push([[cx, 0], [cx, W]]);
+  rect(0, cy - 20.16, 16.5, cy + 20.16);
+  rect(L - 16.5, cy - 20.16, L, cy + 20.16);
+  rect(0, cy - 9.16, 5.5, cy + 9.16);
+  rect(L - 5.5, cy - 9.16, L, cy + 9.16);
+  if (circle) {
+    const c = [];
+    for (let i = 0; i <= 48; i++) { const a = (i / 48) * Math.PI * 2; c.push([cx + 9.15 * Math.cos(a), cy + 9.15 * Math.sin(a)]); }
+    segs.push(c);
+  }
+  return segs;
+}
