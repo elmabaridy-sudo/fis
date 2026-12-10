@@ -7,7 +7,10 @@
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
   font-family:"Segoe UI",Tahoma,"Noto Kufi Arabic",system-ui,sans-serif;direction:rtl}
-body{padding-bottom:82px;-webkit-text-size-adjust:100%}
+body{padding-bottom:calc(82px + env(safe-area-inset-bottom,0px));-webkit-text-size-adjust:100%}
+/* #35: the fixed .foot bar sits over the last card; the safe area on a phone adds
+   another 20-34 px below it. Without this the last line of a card is covered. */
+.view{padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
 h1,h2,h3,h4{margin:0 0 8px;font-weight:700}
 h2{font-size:18px} h3{font-size:15px} h4{font-size:13px;color:var(--muted)}
 p{margin:0 0 8px;line-height:1.7}
