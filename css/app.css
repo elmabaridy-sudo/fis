@@ -160,3 +160,9 @@ canvas.pitch{width:100%;height:auto;border-radius:12px;display:block;background:
    without the page scrolling under it. */
 .badge.cur{color:var(--blue);border-color:#2f6fa8;background:rgba(74,168,255,.14);font-weight:700}
 .calib-wrap canvas{touch-action:none}
+
+/* In-app browser notice: the host that cannot open a file picker or the camera. */
+.inapp { background: #3b2a06; border-bottom: 1px solid #7a5c12; color: #ffe9b0; padding: 10px 12px; }
+.inapp-in { display: flex; gap: 10px; align-items: flex-start; max-width: 1100px; margin: 0 auto; font-size: 14px; line-height: 1.7; }
+.inapp-in .inapp-ico { flex: 0 0 22px; width: 22px; height: 22px; border-radius: 50%; background: #f0b429; color: #2a1e00; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; margin-top: 2px; }
+.inapp-in .btn { flex: 0 0 auto; }
