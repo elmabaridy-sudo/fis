@@ -17,6 +17,7 @@ const round = v => Math.round(v * 1000) / 1000;
 
 import * as M from '../js/core/math.js';
 import * as P from '../js/core/pitch.js';
+import * as PD from '../js/core/pitchdetect.js';
 import * as MET from '../js/core/metrics.js';
 import * as HM from '../js/core/heatmap.js';
 import * as TAC from '../js/core/tactical.js';
@@ -2821,6 +2822,79 @@ import * as DET from '../js/detect.js';
     src.includes('const needTeam = !teams.length') && src.includes('id="mTeamName"'));
   ok('match form creates the team before the match instead of stopping',
     /db\.put\('teams', \{ name: newTeamName, color: '#39d98a' \}\)/.test(src));
+}
+
+/* ---------- turf mask: dry and floodlit grass, and what must stay out ---------- */
+{
+  const px = (w, h, rgb) => {
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      data[i * 4] = rgb[0]; data[i * 4 + 1] = rgb[1]; data[i * 4 + 2] = rgb[2]; data[i * 4 + 3] = 255;
+    }
+    return { data, width: w, height: h };
+  };
+  const share = rgb => {
+    const m = PD.turfMask(px(8, 8, rgb));
+    let n = 0; for (const v of m) n += v;
+    return n / m.length;
+  };
+  // Colours below are measured pixel values from real licensed footage, not
+  // invented: dry-grass and floodlit-grass from two Pixabay clips, the rest from
+  // the same frames (sky, stands, touchline paint, running track, keeper shirt).
+  ok('dry olive grass counts as turf (was 0% before the dry-grass rule)', share([86, 78, 25]) === 1);
+  ok('floodlit grey-green grass counts as turf', share([126, 133, 118]) === 1);
+  ok('saturated green grass still counts as turf', share([60, 140, 60]) === 1);
+  ok('bright sky is not turf', share([255, 225, 178]) === 0);
+  ok('grey concrete and stands are not turf', share([128, 128, 128]) === 0);
+  ok('white touchline paint is not turf', share([232, 232, 232]) === 0);
+  ok('red running track is not turf', share([150, 60, 50]) === 0);
+  ok('a blue keeper shirt is not turf', share([40, 90, 180]) === 0);
+}
+
+/* ---------- usable gate: enough paint to calibrate on, and not before ---------- */
+{
+  const W = 640, H = 360;
+  const make = (paint) => {
+    const data = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      data[i] = 42; data[i + 1] = 96 + ((x * 5 + y * 3) % 9); data[i + 2] = 52; data[i + 3] = 255;
+    }
+    paint((x, y) => {
+      const xx = Math.round(x), yy = Math.round(y);
+      if (xx < 0 || yy < 0 || xx >= W || yy >= H) return;
+      const k = (yy * W + xx) * 4;
+      data[k] = 245; data[k + 1] = 245; data[k + 2] = 245; data[k + 3] = 255;
+    });
+    return { data, width: W, height: H };
+  };
+  const hline = (put, y, x0, x1) => { for (let x = x0; x <= x1; x++) for (let d = -1; d <= 1; d++) put(x, y + d); };
+
+  // Two long markings painted on grass: a frame the app may offer a calibration on.
+  const good = make(put => { hline(put, 120, 20, 620); hline(put, 260, 20, 620); });
+  const g = PD.detectPitchLinesGradient(good);
+  ok('a frame with two long markings on grass is usable', g.quality.usable === true,
+    `turf ${g.turfShare} onTurf ${g.quality.onTurfSegments} longest ${Math.round(g.quality.longest)}`);
+
+  // Grass with only short dashes: markings exist, but nothing long enough to fit.
+  const shorty = make(put => { for (let x = 20; x < 620; x += 40) hline(put, 180, x, x + 14); });
+  const s2 = PD.detectPitchLinesGradient(shorty);
+  ok('grass with only short dashes is not usable', s2.quality.usable === false,
+    `onTurf ${s2.quality.onTurfSegments} longest ${Math.round(s2.quality.longest)}`);
+
+  // Plain grass, no paint at all.
+  const bare = make(() => {});
+  const b2 = PD.detectPitchLinesGradient(bare);
+  ok('plain grass with no markings is not usable', b2.quality.usable === false,
+    `onTurf ${b2.quality.onTurfSegments} longest ${Math.round(b2.quality.longest)}`);
+
+  // Long white lines over a non-grass surface (a stadium roof, a LED board).
+  const grey = { data: new Uint8ClampedArray(W * H * 4), width: W, height: H };
+  for (let i = 0; i < W * H; i++) { grey.data[i * 4] = 128; grey.data[i * 4 + 1] = 128; grey.data[i * 4 + 2] = 128; grey.data[i * 4 + 3] = 255; }
+  for (let y = 100; y <= 110; y++) for (let x = 20; x < 620; x++) { const k = (y * W + x) * 4; grey.data[k] = 245; grey.data[k + 1] = 245; grey.data[k + 2] = 245; }
+  const gr = PD.detectPitchLinesGradient(grey);
+  ok('long white lines over a non-grass surface are not usable', gr.quality.usable === false,
+    `turf ${gr.turfShare} onTurf ${gr.quality.onTurfSegments}`);
 }
 
 /* ---------- summary ---------- */
