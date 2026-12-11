@@ -833,14 +833,26 @@ export const video = {
     // before this line, and a const would be in the temporal dead zone when
     // loadeddata fires — "Cannot access 'paintWhenReady' before initialization"
     // replaced the whole video screen with an error box.
+    // drawImage on a video with no decoded frame draws nothing and does not throw, so
+    // "the call returned" is not evidence that pixels landed. The paint confirms a real
+    // pixel and retries briefly while the video is still decoding.
+    let paintRetries = 0;
+    function retryPaint() {
+      if (framePainted || paintRetries >= 20) return;
+      paintRetries++;
+      setTimeout(() => { drawFrame(); updateCalibHint(); if (!framePainted) retryPaint(); }, 150);
+    }
     function paintWhenReady() {
-      requestAnimationFrame(() => { drawFrame(); updateCalibHint(); });
+      requestAnimationFrame(() => { drawFrame(); updateCalibHint(); retryPaint(); });
     }
 
     async function drawFrame() {
       if (!ctx && canvasEl) ctx = canvasEl.getContext('2d');
       if (!ctx) return;
-      try { ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height); framePainted = true; } catch { /* frame not ready */ }
+      try {
+        ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
+        framePainted = ctx.getImageData(0, 0, 1, 1).data[3] !== 0;
+      } catch { /* frame not ready */ }
       seedFrameImage = grabGray();
       // calibration points
       calibPts.forEach((p, i) => {
