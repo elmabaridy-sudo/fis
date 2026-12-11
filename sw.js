@@ -1,5 +1,5 @@
 // FIS service worker: caches the whole app shell so it runs with no network.
-const VERSION = 'fis-v1.6.103';
+const VERSION = 'fis-v1.6.104';
 // The AI runtime and the model are large, so they are not precached with the shell:
 // they are cached the first time the detection screen actually loads them, and kept
 // across app updates so the feature keeps working offline afterwards.
@@ -34,62 +34,6 @@ self.addEventListener('activate', e => {
 
 // Network-first for our own files so an update is picked up on the next load;
 // falls back to the cache when offline, which keeps the app fully usable without network.
-self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET') return;
-  const url = new URL(e.request.url);
-  if (CDN_HOSTS.includes(url.hostname)) {
-    e.respondWith(caches.open(CDN_CACHE).then(async c => {
-      const hit = await c.match(e.request);
-      if (hit) return hit;
-      try {
-        const res = await fetch(e.request);
-        if (res && (res.ok || res.type === 'opaque')) c.put(e.request, res.clone()).catch(() => {});
-        return res;
-      } catch (err) {
-        return hit || Response.error();
-      }
-    }));
-    return;
-  }
-  if (url.origin !== location.origin) return;   // leave other third-party requests alone
-  e.respondWith(
-    fetch(e.request, { cache: 'no-cache' }).then(res => {
-      if (res && res.ok) {
-        const copy = res.clone();
-        caches.open(VERSION).then(c => c.put(e.request, copy)).catch(() => {});
-      }
-      return res;
-    }).catch(() => caches.match(e.request).then(hit => hit || caches.match('index.html')))
-  );
-});
-self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET') return;
-  const url = new URL(e.request.url);
-  if (CDN_HOSTS.includes(url.hostname)) {
-    e.respondWith(caches.open(CDN_CACHE).then(async c => {
-      const hit = await c.match(e.request);
-      if (hit) return hit;
-      try {
-        const res = await fetch(e.request);
-        if (res && (res.ok || res.type === 'opaque')) c.put(e.request, res.clone()).catch(() => {});
-        return res;
-      } catch (err) {
-        return hit || Response.error();
-      }
-    }));
-    return;
-  }
-  if (url.origin !== location.origin) return;   // leave other third-party requests alone
-  e.respondWith(
-    fetch(e.request, { cache: 'no-cache' }).then(res => {
-      if (res && res.ok) {
-        const copy = res.clone();
-        caches.open(VERSION).then(c => c.put(e.request, copy)).catch(() => {});
-      }
-      return res;
-    }).catch(() => caches.match(e.request).then(hit => hit || caches.match('index.html')))
-  );
-});
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
