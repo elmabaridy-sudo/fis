@@ -251,6 +251,7 @@ export const video = {
         ولو الكاميرا بتشوف نص الملعب بس، اختار «نصف الملعب» من القائمة — الأركان اللي مش ظاهرة في الصورة مينفعش تتحدد.</p>
         <div id="calibTargets" class="row" style="margin:8px 0"></div>
         <div class="calib-wrap"><canvas id="calibCanvas" width="${AN_W}" height="540"></canvas></div>
+        <p class="muted small" id="calibHint" hidden>اضغط «التقاط الإطار» الأول عشان صورة الفيديو تظهر هنا وتقدر تنقر النقاط.</p>
         <div class="row" style="margin-top:8px">
           <button class="btn small" id="saveCalib" disabled>حفظ المعايرة</button>
           <button class="btn small ghost" id="undoCalib" disabled>تراجع عن آخر نقطة</button>
@@ -373,6 +374,7 @@ export const video = {
     if (state.video && state.video.blob instanceof Blob) {
       const url = URL.createObjectURL(state.video.blob);
       videoEl.src = url;
+      videoEl.addEventListener('loadeddata', () => { drawFrame(); updateCalibHint(); });
       videoEl.addEventListener('loadedmetadata', async () => {
         const dur = await videoDuration(videoEl);
         applyAnalysisSize();
@@ -435,8 +437,11 @@ export const video = {
     $$('[data-panel]', root).forEach(b => b.addEventListener('click', () => {
       $$('[data-panel]', root).forEach(x => x.classList.toggle('active', x === b));
       for (const p of ['calib', 'ptrack', 'track', 'preview']) $('#panel-' + p, root).style.display = p === b.dataset.panel ? '' : 'none';
-      if (b.dataset.panel === 'track') drawFrame();
+      if (b.dataset.panel === 'track' || b.dataset.panel === 'calib') { drawFrame(); updateCalibHint(); }
     }));
+    // With no video loaded the calibration canvas has nothing to show, so the hint is
+    // the only thing on screen that explains why.
+    updateCalibHint();
 
     /* ---- calibration ---- */
     const targets = () => calibrationPresets(state.match.pitch).find(p => p.id === $('#preset', root).value).points;
@@ -802,6 +807,18 @@ export const video = {
       ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText('نقطة ' + (dragIdx + 1) + ' — ' + (presetPoints[dragIdx]?.name ?? ''), cx, cy + R + 16);
       ctx.restore();
+    }
+
+    // The calibration canvas used to stay blank until «التقاط الإطار» was pressed: the
+    // only paint ran on loadedmetadata, before the first frame was decodable, and
+    // nothing repainted after it. On a phone that reads as a broken screen — the
+    // instructions say "tap the image" and the image is empty. Now the frame is painted
+    // as soon as one exists, and when none does the hint says what to press.
+    function updateCalibHint() {
+      const h = $('#calibHint', root);
+      if (!h) return;
+      const hasFrame = !!(videoEl && videoEl.readyState >= 2 && videoEl.videoWidth && canvasEl?.width);
+      h.hidden = hasFrame;
     }
 
     async function drawFrame() {
