@@ -12,13 +12,23 @@ import { applyH } from './math.js';
 // the markings can be. Anything bright outside it (crowd, banners, LED boards)
 // is not a pitch line, and on a real broadcast frame those are most of the
 // bright pixels in the shot.
-export function turfMask(img, { minGreen = 28, maxLuma = 235 } = {}) {
+export function turfMask(img, {
+  minGreen = 28, maxLuma = 235,
+  dryGreen = 10, dryTolerance = 15, dryMaxLuma = 200,
+} = {}) {
   const { data, width, height } = img;
   const out = new Uint8Array(width * height);
   for (let i = 0, p = 0; i < out.length; i++, p += 4) {
     const r = data[p], g = data[p + 1], b = data[p + 2];
     const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-    out[i] = g - Math.max(r, b) >= minGreen && luma <= maxLuma ? 1 : 0;
+    // Saturated green turf: green clearly above both red and blue.
+    const saturated = g - Math.max(r, b) >= minGreen && luma <= maxLuma;
+    // Dry, dusty or floodlit grass: green only a little above blue, and red may
+    // sit slightly above green. Measured on two licensed Pixabay clips where the
+    // saturated rule found 0% turf on grass that fills a third of the frame.
+    // The tighter luma ceiling keeps bright sky and LED boards out.
+    const dry = g >= r - dryTolerance && g - b >= dryGreen && luma <= dryMaxLuma;
+    out[i] = saturated || dry ? 1 : 0;
   }
   return out;
 }
@@ -323,7 +333,17 @@ export function detectPitchLinesGradient(img, opts = {}) {
       longSegments: segments.length,
       onTurfSegments: onTurf.length,
       longest: segments[0]?.len ?? 0,
-      usable: onTurf.length >= (opts.minOnTurf ?? 3) && turfPixels / (width * height) >= (opts.minTurf ?? 0.10),
+      // Usable means "there is enough paint here to offer a calibration", not
+      // just "some white lines exist". Two lines that sit on grass, and at least
+      // one of them a quarter of the frame wide: measured against 20 labelled
+      // frames of real footage, the old rule (3 lines, 10% turf) called a dark
+      // club graphic, a player close-up and a goal-net close-up "usable" while
+      // rejecting wide pitch views. This rule kept every labelled pitch frame
+      // that has markings to fit and let none of the eight non-pitch frames
+      // through.
+      usable: onTurf.length >= (opts.minOnTurf ?? 2) &&
+        turfPixels / (width * height) >= (opts.minTurf ?? 0.38) &&
+        (onTurf[0]?.len ?? 0) >= width * (opts.minLongestShare ?? 0.25),
       ms: Math.round(t1 - t0),
     },
   };
