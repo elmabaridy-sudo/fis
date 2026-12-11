@@ -829,7 +829,13 @@ export const video = {
     // Painting straight from an event handler can land before the video's first frame
     // is decodable, and a canvas resize clears whatever was there. Waiting one frame
     // means the pixels are actually ready when the draw happens.
-    const paintWhenReady = () => requestAnimationFrame(() => { drawFrame(); updateCalibHint(); });
+    // Declared as a function, not a const arrow: the listeners below are attached
+    // before this line, and a const would be in the temporal dead zone when
+    // loadeddata fires — "Cannot access 'paintWhenReady' before initialization"
+    // replaced the whole video screen with an error box.
+    function paintWhenReady() {
+      requestAnimationFrame(() => { drawFrame(); updateCalibHint(); });
+    }
 
     async function drawFrame() {
       if (!ctx && canvasEl) ctx = canvasEl.getContext('2d');
