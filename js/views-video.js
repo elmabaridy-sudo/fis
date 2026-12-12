@@ -1605,6 +1605,15 @@ export const events = {
       </div>
 
       <div class="card" style="margin-top:12px">
+        <h3>التمرير المتوقع (xT)</h3>
+        <div class="row" style="gap:10px;align-items:center">
+          <span class="badge bad">مش متاح دلوقتي</span>
+          <span class="muted small">مفيش رقم هنا، ومش محسوب بصفر.</span>
+        </div>
+        <p class="muted small" style="margin-top:6px">السبب: مفيش جدول xT منشور بترخيص يسمح باستخدامه. الحساب اليدوي بيطلع أرقام مخترعة، فمش بنعرضه لحد ما يبقى فيه جدول مرخّص معتمد.</p>
+      </div>
+
+      <div class="card" style="margin-top:12px">
         <h3>الأحداث (${evs.length})</h3>
         <div class="table-wrap">
           <table><thead><tr><th>الوقت</th><th>الحدث</th><th>اللاعب</th><th>الفريق</th><th>الموقع</th><th>xG</th><th>المصدر</th><th>الحالة</th><th></th></tr></thead>
