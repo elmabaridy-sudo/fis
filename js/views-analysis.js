@@ -681,6 +681,11 @@ export const compare = {
   title: 'المقارنات',
   async render() {
     if (!state.match) return empty('اختر مباراة أولًا.');
+    if (state.players.length < 2) {
+      return `<h2>مقارنة اللاعبين</h2>
+        <div class="warnbox" style="margin-top:10px">مقارنة اللاعبين محتاجة لاعبين مسجلين في فريق المباراة دي — مسجّل حاليًا ${arDigits(state.players.length)} لاعب. سجّل لاعبين على الأقل اتنين عشان المقارنة تتحسب.</div>
+        <button class="btn" style="margin-top:10px" data-go="players">اللاعبون</button>`;
+    }
     const opts = state.players.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
     return `
       <h2>مقارنة اللاعبين</h2>
@@ -698,6 +703,14 @@ export const compare = {
       // crash instead of "اختر مباراة أولًا".
       const els = readAll($, root, ['#c1', '#c2']);
       if (!els) return;
+      const v1 = els['#c1'].value, v2 = els['#c2'].value;
+      if (!v1 || !v2 || v1 === v2) {
+        // Both selects start on the same player. Saying why beats firing
+        // "اختر لاعبين مختلفين" before the user has touched anything.
+        const out = $('#cmpOut', root);
+        if (out) out.innerHTML = '<p class="muted small">اختار لاعبين اتنين مختلفين واضغط «قارن».</p>';
+        return;
+      }
       const a = state.players.find(p => p.id === els['#c1'].value);
       const b = state.players.find(p => p.id === els['#c2'].value);
       if (!a || !b) return;
@@ -732,6 +745,7 @@ export const compare = {
     };
     $('#doCompare', root)?.addEventListener('click', run);
     run();
+    $$('[data-go]', root).forEach(b => b.addEventListener('click', () => { location.hash = '#/' + b.dataset.go; }));
   },
 };
 
