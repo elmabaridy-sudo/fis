@@ -78,6 +78,19 @@ export const live = {
 
   mount(root) {
     rootEl = root;
+    // A device with no camera must say so on the screen. Without this the start
+    // button looks live everywhere and only fails after a click.
+    (async () => {
+      try {
+        if (!navigator.mediaDevices?.enumerateDevices) return;
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const cams = devices.filter(d => d.kind === 'videoinput');
+        const st = $('#lvState', root);
+        if (!cams.length && st) {
+          st.textContent = 'محتاج كاميرا الجهاز — الجهاز اللي فاتح عليه التطبيق مفيش فيه كاميرا متاحة. ارفع فيديو من المعرض بدل منها.';
+        }
+      } catch (e) { /* enumerateDevices refused: leave the default line as it is */ }
+    })();
     videoEl = $('#lvVid', root);
     const stateEl = $('#lvState', root);
 
