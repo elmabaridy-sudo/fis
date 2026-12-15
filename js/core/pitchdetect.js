@@ -50,7 +50,7 @@ export function dilate(mask, width, height, radius = 3) {
 
 // White pixels, but only where the turf is: bright, low saturation, and inside
 // (or a few pixels from) green.
-export function lineMask(img, turf, { minLuma = 140, maxSat = 55 } = {}) {
+export function lineMask(img, turf, { minLuma = 122, maxSat = 72 } = {}) {
   const { data, width, height } = img;
   const out = new Uint8Array(width * height);
   for (let i = 0, p = 0; i < out.length; i++, p += 4) {
