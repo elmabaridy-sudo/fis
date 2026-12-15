@@ -153,7 +153,7 @@ export function refineCalib({ corners, targets, segments, width, height, dims = 
 // better; otherwise the analyst's own points stand and the screen says why.
 export function autoCalibrate({ img, corners, targets, dims = DEFAULT_DIMS, minGain = 0.05, minCoverage = 0.5 }) {
   const mk = frameMarkings(img);
-  const info = { segments: mk.segments.length, onTurf: mk.onTurf, all: mk.all, quality: mk.quality };
+  const info = { segments: mk.segments.length, onTurf: mk.onTurf, all: mk.all, quality: mk.quality, marks: mk.segments };
   if (!mk.segments.length) return { ok: false, applied: false, reason: 'مفيش خطوط ملعب مكتشفة في الإطار ده', ...info };
   const h0 = homographyDLT(corners, targets);
   if (!h0.ok) return { ok: false, applied: false, reason: h0.reason, ...info };
