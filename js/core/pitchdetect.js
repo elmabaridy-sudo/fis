@@ -249,7 +249,7 @@ export function detectPitchLines(img, opts = {}) {
 // only long straight runs that have turf on both sides. Everything it returns is
 // measured on the frame it ran on.
 
-export function sobelEdges(img, { minMag = 90 } = {}) {
+export function sobelEdges(img, { minMag = 62 } = {}) {
   const { data, width, height } = img;
   const gray = new Float32Array(width * height);
   for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
@@ -302,7 +302,7 @@ export function detectPitchLinesGradient(img, opts = {}) {
   for (let i = 0; i < turf.length; i++) { turfPixels += turf[i]; edgePixels += edges[i]; }
   const { lines } = houghLines(edges, width, height, {
     thetaSteps: opts.thetaSteps ?? 180,
-    minVotes: opts.minVotes ?? 120,
+    minVotes: opts.minVotes ?? 60,
     maxLines: opts.maxLines ?? 24,
     minSeparation: opts.minSeparation ?? 10,
   });
