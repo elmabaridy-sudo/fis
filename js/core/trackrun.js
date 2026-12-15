@@ -9,6 +9,12 @@
 
 import { colorKey, colorMask, maskGrid, trackColorStep, mergeBlobs, shirtBlobs, restoreBeforeMerge, reacquire } from './playertrack.js';
 import { estimateMotion } from './cammotion.js';
+import { applyH } from './math.js';
+
+// Fastest a human runs, m/s. With a calibration this is the real limit on how far
+// a tracked box may move in one frame; the box-height gate below is only a proxy
+// and it is far too generous on small players in a wide shot.
+export const MAX_HUMAN_SPEED = 9.5;
 
 // One run: the tap's colour key, the box it starts from, and the cadence.
 // frame0 is the frame the tap was measured on; it seeds the camera-motion check.
@@ -99,6 +105,19 @@ export function stepRun(st, frame) {
     const jump = Math.hypot(r.cx - pred.x, r.cy - pred.y);
     const gate = Math.max(st.jumpGate * Math.max(st.box.w, st.box.h), 12);
     if (jump > gate) { r.lost = true; r.reason = 'jump'; }
+    // With a calibration the pitch scale is known, so the step can be judged in
+    // metres per second instead of box widths. A 14 px player allows a 17 px step
+    // under the gate above; on this pitch that step is ~1.4 m in one frame interval,
+    // which reads as 25 km/h of pure jitter. Refuse it as a jump, honestly.
+    if (!r.lost && st.calibH) {
+      try {
+        const p0 = applyH(st.calibH, { x: pred.x, y: pred.y });
+        const p1 = applyH(st.calibH, { x: r.cx, y: r.cy });
+        const dt = 1 / (st.fps || 12);
+        const vms = Math.hypot(p1.x - p0.x, p1.y - p0.y) / dt;
+        if (vms > MAX_HUMAN_SPEED) { r.lost = true; r.reason = 'jump'; }
+      } catch { /* no usable projection: the box gate stands */ }
+    }
   }
 
   if (!r.lost) {
