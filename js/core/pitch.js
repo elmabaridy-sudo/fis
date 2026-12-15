@@ -3,7 +3,50 @@
 // (defending team's left-back corner). x runs 0..length (towards the right goal),
 // y runs 0..width (top touchline to bottom touchline). Units: metres.
 
+import { applyH } from './math.js';
+
 export const DEFAULT_DIMS = { length: 105, width: 68 };
+
+// Real pitches are not all 105x68. A youth coach's training ground usually is
+// not, and a model that assumes one size puts every metre off. These are the
+// sizes the analyst can pick from.
+export const PITCH_PRESETS = [
+  { id: 'full', name: 'ملعب كامل ١٠٥×٦٨', length: 105, width: 68 },
+  { id: 'y9', name: 'ناشئين ٩×٩ (٨٠×٥٠)', length: 80, width: 50 },
+  { id: 'y7', name: 'ناشئين ٧×٧ (٦٠×٤٠)', length: 60, width: 40 },
+  { id: 'training', name: 'ملعب تدريب (٩٠×٦٠)', length: 90, width: 60 },
+];
+
+// The penalty area is 40.32 m wide under the laws, so the share it takes of the
+// pitch width is the cheapest test of whether the chosen pitch size matches the
+// frame: 40.32/68 = 59% on a full pitch, and visibly less on a wider one.
+export const PENALTY_BOX_WIDTH = 40.32;
+export function boxWidthShare(width = DEFAULT_DIMS.width) { return PENALTY_BOX_WIDTH / width; }
+
+// What width does the paint in this frame actually imply? The four box corners
+// fix the scale, so once the homography exists every detected touchline can be
+// read in pitch metres. The two outermost near-horizontal runs are the
+// touchlines, and the distance between them is the width this frame shows -
+// measured from the picture instead of assumed.
+export function fitPitchWidth({ H, segments, minShare = 0.12 }) {
+  if (!H || !segments || !segments.length) return null;
+  const ys = [];
+  for (const s of segments) {
+    const a = applyH(H, { x: s.x1, y: s.y1 });
+    const b = applyH(H, { x: s.x2, y: s.y2 });
+    if (!a || !b) continue;
+    const dx = Math.abs(a.x - b.x), dy = Math.abs(a.y - b.y);
+    if (!(dx > 1e-6)) continue;
+    if (dy / dx > minShare) continue; // not across the pitch, so not a touchline
+    ys.push((a.y + b.y) / 2);
+  }
+  if (ys.length < 2) return null;
+  ys.sort((p, q) => p - q);
+  const top = ys[0], bottom = ys[ys.length - 1];
+  const width = +(bottom - top).toFixed(1);
+  if (!(width > 20 && width < 130)) return null;
+  return { width, top: +top.toFixed(1), bottom: +bottom.toFixed(1), lines: ys.length };
+}
 
 export function zones(dims = DEFAULT_DIMS) {
   const L = dims.length, W = dims.width;
