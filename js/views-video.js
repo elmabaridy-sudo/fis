@@ -5,7 +5,7 @@ import { $, $$, el, toast, modal, fmt, timeFmt, bytes, empty, confBadge, downloa
 import { require as requirePerm } from './access.js';
 import { exportClip, clipSupported } from './clip.js';
 import { homographyDLT, invert3, applyH, rescaleH } from './core/math.js';
-import { calibrationPresets, drawPitch, pitchMapper, pitchModelPolylines as corePitchModelPolylines } from './core/pitch.js';
+import { calibrationPresets, drawPitch, pitchMapper, pitchModelPolylines as corePitchModelPolylines, PITCH_PRESETS, fitPitchWidth, boxWidthShare } from './core/pitch.js';
 import { autoCalibrate } from './core/autocalib.js';
 import { filePickerBlocker } from './core/env.js';
 import { Tracker, toGray, motionCandidates, assignTeams, kitSample } from './tracker.js';
@@ -246,6 +246,13 @@ export const video = {
       <div id="panel-calib" class="card" style="margin-top:10px">
         <div class="between"><h3>معايرة الملعب (هوموغرافي من 4 نقاط)</h3>
           <select id="preset" style="max-width:280px">${calibrationPresets(state.match.pitch).map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select></div>
+        <div class="row" style="margin-top:8px;gap:8px;align-items:center">
+          <label class="muted small" for="pitchSize">مقاس الملعب</label>
+          <select id="pitchSize" style="max-width:220px">${PITCH_PRESETS.map(p => `<option value="${p.id}" ${(state.match.pitch?.width === p.width && state.match.pitch?.length === p.length) ? 'selected' : ''}>${p.name}</option>`).join('')}<option value="custom" ${PITCH_PRESETS.some(p => p.width === state.match.pitch?.width && p.length === state.match.pitch?.length) ? '' : 'selected'}>إدخال يدوي</option></select>
+          <input id="pitchLen" class="input" type="number" step="0.5" min="20" max="130" value="${state.match.pitch?.length ?? 105}" style="max-width:90px" aria-label="طول الملعب بالمتر">
+          <input id="pitchWid" class="input" type="number" step="0.5" min="15" max="100" value="${state.match.pitch?.width ?? 68}" style="max-width:90px" aria-label="عرض الملعب بالمتر">
+          <span class="muted small">متر (الطول × العرض)</span>
+        </div>
         <p class="muted small" style="margin-top:6px">اضغط «التقاط الإطار»، ثم انقر على النقاط الأربعة بالترتيب المذكور. تُحوَّل بعدها كل نقطة على الشاشة إلى إحداثيات بالأمتار.</p>
         <p class="muted small" style="margin:6px 0">اضغط على الصورة عند كل نقطة بالترتيب. بعد وضع النقطة تقدر تسحبها بإصبعك، وعلامة الزوم في الركن بتوريك مكانها بالظبط.
         ولو الكاميرا بتشوف نص الملعب بس، اختار «نصف الملعب» من القائمة — الأركان اللي مش ظاهرة في الصورة مينفعش تتحدد.</p>
@@ -465,6 +472,38 @@ export const video = {
       drawFrame();
     };
     $('#preset', root)?.addEventListener('change', refreshTargets);
+
+    // The pitch size is not a detail: every metre in the report is scaled by it.
+    // Changing it rewrites the match record and resets the four points, because
+    // the model those points are matched against has just moved.
+    const setPitchDims = async (length, width) => {
+      const L = Math.round(Number(length) * 10) / 10, W = Math.round(Number(width) * 10) / 10;
+      if (!(L >= 20 && L <= 130) || !(W >= 15 && W <= 100)) { toast('مقاس غير منطقي: الطول ٢٠–١٣٠ والعرض ١٥–١٠٠ متر', 'err'); return; }
+      state.match.pitch = { length: L, width: W };
+      await db.put('matches', { ...state.match, pitch: state.match.pitch });
+      const lenEl = $('#pitchLen', root), widEl = $('#pitchWid', root);
+      if (lenEl) lenEl.value = L; if (widEl) widEl.value = W;
+      const keep = calibPts.slice();
+      presetPoints = targets();
+      refreshTargets();
+      if (keep.length && keep.length === presetPoints.length) { calibPts = keep; finishCalib(); }
+      toast(`مقاس الملعب: ${L}×${W} م`, 'ok');
+    };
+    $('#pitchSize', root)?.addEventListener('change', e => {
+      const p = PITCH_PRESETS.find(x => x.id === e.target.value);
+      if (p) setPitchDims(p.length, p.width);
+    });
+    const applyManualPitch = () => setPitchDims($('#pitchLen', root)?.value, $('#pitchWid', root)?.value);
+    $('#pitchLen', root)?.addEventListener('change', applyManualPitch);
+    root.addEventListener('click', e => {
+      const b = e.target?.closest?.('[data-apply-width]');
+      if (!b) return;
+      const W = Number(b.dataset.applyWidth);
+      if (!(W > 15 && W < 100)) return;
+      setPitchDims(state.match?.pitch?.length ?? 105, W);
+    });
+    $('#pitchWid', root)?.addEventListener('change', applyManualPitch);
+
     refreshTargets();
 
     // Tapping places a point, and the same finger can drag it until it sits on
@@ -500,7 +539,7 @@ export const video = {
       // are measured against the detected markings and nudged onto them. When the
       // frame has no markings to measure, the manual calibration stands unchanged
       // and the screen says why instead of showing a number it cannot back.
-      let Huse = H, lineReport = '';
+      let Huse = H, lineReport = '', lastMarks = null;
       try {
         // Detect on the native frame, not the 960-px canvas. A painted line is 1-2 px
         // wide once the frame is squeezed to 960 and the Hough vote threshold cannot
@@ -517,6 +556,7 @@ export const video = {
           corners: calibPts.map(p => ({ x: p.x * kDet, y: p.y * kDet })),
           targets: presetPoints, dims: state.match?.pitch || undefined,
         });
+        lastMarks = ac.marks || null;
         const lineTxt = c => `<b>${c.linesHit}/${c.lines}</b> خط (${Math.round(c.coverage * 100)}٪ من ${c.hits}/${c.samples} عيّنة)`;
         if (ac.ok && ac.applied) {
           lineReport = `<br>خطوط الملعب: ${lineTxt(ac.after)} — كانت ${lineTxt(ac.before)}. النقاط اتظبطت ${ac.meanMove} بكسل في المتوسط.`;
@@ -529,10 +569,28 @@ export const video = {
         }
       } catch (e) { lineReport = `<br>فحص الخطوط فشل: ${e.message}.`; }
 
+      // The touchlines the detector found say how wide this pitch really is. When
+      // the chosen size disagrees with them the outer lines land off the paint and
+      // the line check fails for a reason no threshold can fix, so name it and
+      // offer the width the frame itself measured.
+      let widthNote = '';
+      const curW = state.match?.pitch?.width ?? 68;
+      if (Huse?.ok && lastMarks && lastMarks.length) {
+        try {
+          const fit = fitPitchWidth({ H: Huse.H, segments: lastMarks });
+          if (fit && Math.abs(fit.width - curW) > 4) {
+            const sh = Math.round(boxWidthShare(curW) * 100), fsh = Math.round(boxWidthShare(fit.width) * 100);
+            widthNote = `<br><span style="color:#e0a800">أبعاد الملعب مش مطابقة للمقاس المختار: عرض المنطقة ${sh}٪ من عرض ${curW} م، والخطوط اللي في الصورة بتقول ${fit.width} م (${fsh}٪).</span> <button class="btn small" data-apply-width="${fit.width}">طبّق ${fit.width} م</button>`;
+          } else if (fit) {
+            widthNote = `<br><span class="muted">عرض الملعب من الصورة: ${fit.width} م — مطابق للمقاس المختار (${curW} م).</span>`;
+          }
+        } catch (e) { widthNote = `<br><span class="muted">مش قادر أقيس عرض الملعب من الخطوط: ${e.message}</span>`; }
+      }
+
       const msg = presetPoints.length === 4
         ? 'النقاط الأربعة اتحسبت. <b>مفيش رقم دقة من النقاط نفسها</b> — أربع نقاط بتعدّي من نفسها دايماً. الدليل هو الخطوط البيضاء على الصورة: لازم تنطبق على خطوط الملعب.'
         : `خطأ إعادة الإسقاط: <b>${fmt(H.rms, 2)} م</b> ${H.rms < 1 ? '— معايرة جيدة' : H.rms < 2.5 ? '— مقبولة' : '— ضعيفة، أعد النقر بدقة'}`;
-      $('#calibMsg', root).innerHTML = msg + lineReport + calibFitReport();
+      $('#calibMsg', root).innerHTML = msg + lineReport + widthNote + calibFitReport();
       $('#saveCalib', root).disabled = false;
       canvasEl._H = Huse;
       drawFrame();
