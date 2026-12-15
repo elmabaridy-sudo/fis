@@ -12,7 +12,13 @@ export const BANDS = [
   { id: 'sprint', name: 'انطلاق', min: 7.0, max: 99 },
 ];
 export const SPRINT_START = 7.0, SPRINT_STOP = 6.5;   // m/s hysteresis
-export const MAX_PLAUSIBLE_SPEED = 12.0;              // m/s - above this it is a tracking glitch
+export const MAX_PLAUSIBLE_SPEED = 9.5;               // m/s - a human does not run faster; above this it is a tracking glitch
+// How far above a player's own median speed a single step may be before it is
+// read as a swap rather than movement. Small players in a wide shot jitter by a
+// pixel or two, which on this scale is several km/h; the median is the honest
+// baseline for that player and the multiple keeps real sprints.
+export const SWAP_SPEED_FACTOR = 3.0;
+export const SWAP_SPEED_FLOOR = 4.0;                  // m/s - never cap below a jog
 export const MAX_BRIDGE_GAP = 1.0;                    // s - kept for callers that quote it
 // #53: the bridge used to allow a full second, so a 7-frame hole at 12 fps was bridged by a
 // straight line: the distance across the hole was added and its speed fed maxSpeed and the
@@ -95,6 +101,18 @@ function analyseSeries(series, { calibRms, span, dims, halfBreak, track }) {
 
   const frameDt = 1 / (track.fps || 12);
   const maxBridge = BRIDGE_FRAMES * frameDt;
+  // First pass: this player's own typical speed, so the swap cap below is set by
+  // his movement and not by a number that would be wrong for every other player.
+  const raw = [];
+  for (let i = 1; i < series.length; i++) {
+    const a0 = series[i - 1], b0 = series[i];
+    const dt0 = b0.t - a0.t;
+    if (dt0 <= 0 || dt0 > maxBridge) continue;
+    raw.push(Math.hypot(b0.x - a0.x, b0.y - a0.y) / dt0);
+  }
+  const medianRaw = raw.length ? median(raw) : 0;
+  const speedCap = Math.min(MAX_PLAUSIBLE_SPEED, Math.max(SWAP_SPEED_FLOOR, medianRaw * SWAP_SPEED_FACTOR));
+  res.speedCap = r2(speedCap);
   for (let i = 1; i < series.length; i++) {
     const a = series[i - 1], b = series[i];
     const dt = b.t - a.t;
@@ -104,7 +122,7 @@ function analyseSeries(series, { calibRms, span, dims, halfBreak, track }) {
     if (dt > maxBridge) { res.gaps++; res.lostSeconds += dt; continue; }
     const d = Math.hypot(b.x - a.x, b.y - a.y);
     const v = d / dt;
-    if (v > MAX_PLAUSIBLE_SPEED) { res.glitches++; continue; }   // reject tracking jump
+    if (v > speedCap) { res.glitches++; continue; }   // reject tracking jump / identity swap
     dists.push(d); dts.push(dt); speeds.push(v);
     res.distance += d;
     const band = BANDS.find(bd => v >= bd.min && v < bd.max) ?? BANDS[0];
