@@ -641,16 +641,31 @@ export const video = {
         return;
       }
       const from = Number($('#trFrom', root).value) || 0;
-      let best = null, bd = Infinity;
-      for (const f of det.frames) { const d = Math.abs(f.t - from); if (d < bd) { bd = d; best = f; } }
-      if (!best) { toast('نتيجة الكشف فاضية', 'warn'); return; }
       const srcW = det.video?.w || videoEl.videoWidth || canvasEl.width;
+      const srcH = det.video?.h || videoEl.videoHeight || canvasEl.height;
       const k = canvasEl.width / srcW;
-      const cands = best.boxes
-        .filter(b => b.c === 0 && b.h * k >= 18)
+      // Smallest player worth seeding is measured against the FRAME, not the canvas.
+      // A fixed canvas-pixel floor (b.h * k >= 18) silently dropped every player on
+      // wide or aerial footage: a player 1.9% of the frame height in a 1280-wide clip
+      // is only ~5 canvas px, so the button returned zero identities.
+      const minH = Math.max(3, srcH * 0.008);
+      const candsFor = (f) => (f?.boxes ?? [])
+        .filter(b => b.c === 0 && b.h >= minH)
         .sort((a, b) => (b.w * b.h) - (a.w * a.h))
         .slice(0, 22);
-      if (!cands.length) { toast('الكشف ملقاش لاعبين كبار كفاية في الإطار ده', 'warn', 6000); return; }
+      // Pick the frame with the most usable players; break ties by closeness to «من (ث)».
+      let best = null, cands = [];
+      for (const f of det.frames) {
+        const c = candsFor(f);
+        if (!best || c.length > cands.length
+          || (c.length === cands.length && Math.abs(f.t - from) < Math.abs(best.t - from))) { best = f; cands = c; }
+      }
+      if (!best) { toast('نتيجة الكشف فاضية', 'warn'); return; }
+      if (!cands.length) {
+        const tallest = Math.max(0, ...det.frames.flatMap(f => (f.boxes ?? []).filter(b => b.c === 0).map(b => b.h)));
+        toast(`مفيش لاعبين في نتيجة الكشف — أطول لاعب اتلقى ${Math.round(tallest)} بكسل من ${Math.round(srcH)} (الحد الأدنى ${Math.round(minH)} بكسل)`, 'warn', 7000);
+        return;
+      }
       await seek(videoEl, best.t);
       seeds = [];
       for (const b of cands) {
