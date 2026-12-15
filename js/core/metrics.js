@@ -171,7 +171,14 @@ function analyseSeries(series, { calibRms, span, dims, halfBreak, track }) {
     sm.push(median(w));
   }
   res.speeds = sm;
-  res.maxSpeed = sm.length ? percentile(sm, 99) : 0;
+  // Top speed has to be a speed he actually held, not the best single frame. At 5 fps
+  // a one-frame spike is 0.2 s of movement, which on a wide shot is a pixel of jitter
+  // and on this pitch reads as 25 km/h. Sustained = mean over three consecutive frames
+  // (0.6 s at 5 fps), which is the shortest window a real sprint would show up in.
+  const sustained = [];
+  for (let i = 1; i < sm.length - 1; i++) sustained.push((sm[i - 1] + sm[i] + sm[i + 1]) / 3);
+  res.sustainedSpeeds = sustained;
+  res.maxSpeed = sustained.length ? Math.max(...sustained) : (sm.length ? percentile(sm, 99) : 0);
   res.topSpeeds = [...sm].sort((a, b) => b - a).slice(0, 5).map(r2);
   const activeTime = dts.reduce((s, v) => s + v, 0);
   res.minutes = activeTime / 60;
