@@ -502,17 +502,25 @@ export const video = {
       // and the screen says why instead of showing a number it cannot back.
       let Huse = H, lineReport = '';
       try {
+        // Detect on the native frame, not the 960-px canvas. A painted line is 1-2 px
+        // wide once the frame is squeezed to 960 and the Hough vote threshold cannot
+        // separate it from turf texture; at native width the same line is 3-4 px and
+        // the detector finds it. Points go up for the check and come back down after.
+        const detW = Math.max(960, Math.min(1920, videoEl.videoWidth || canvasEl.width));
+        const detH = Math.round(detW * ((videoEl.videoHeight || 9) / (videoEl.videoWidth || 16)));
+        const kDet = detW / canvasEl.width;
         const frameCanvas = document.createElement('canvas');
-        frameCanvas.width = canvasEl.width; frameCanvas.height = canvasEl.height;
+        frameCanvas.width = detW; frameCanvas.height = detH;
         frameCanvas.getContext('2d').drawImage(videoEl, 0, 0, frameCanvas.width, frameCanvas.height);
         const ac = autoCalibrate({
           img: frameCanvas.getContext('2d').getImageData(0, 0, frameCanvas.width, frameCanvas.height),
-          corners: calibPts, targets: presetPoints, dims: state.match?.pitch || undefined,
+          corners: calibPts.map(p => ({ x: p.x * kDet, y: p.y * kDet })),
+          targets: presetPoints, dims: state.match?.pitch || undefined,
         });
         const lineTxt = c => `<b>${c.linesHit}/${c.lines}</b> خط (${Math.round(c.coverage * 100)}٪ من ${c.hits}/${c.samples} عيّنة)`;
         if (ac.ok && ac.applied) {
           lineReport = `<br>خطوط الملعب: ${lineTxt(ac.after)} — كانت ${lineTxt(ac.before)}. النقاط اتظبطت ${ac.meanMove} بكسل في المتوسط.`;
-          calibPts = ac.corners.map(p => ({ x: p.x, y: p.y }));
+          calibPts = ac.corners.map(p => ({ x: p.x / kDet, y: p.y / kDet }));
           Huse = { ok: true, H: ac.H, rms: H.rms };
         } else if (ac.ok) {
           lineReport = `<br>خطوط الملعب: ${lineTxt(ac.before)} — مفيش تحسين كفاية، النقاط زي ما هي.`;
