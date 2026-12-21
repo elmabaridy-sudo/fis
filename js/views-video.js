@@ -1600,7 +1600,10 @@ export const video = {
       await db.audit('محلل', 'تتبع فيديو', `${frames.length} إطار`);
       await loadMatch();
       toast('تم حفظ التتبع وحساب المؤشرات', 'ok');
-      location.reload();
+      // A full page reload here took the app offline for seconds on a phone and threw
+      // the user back to the top of the screen mid-session. The router already knows
+      // how to rebuild the current view, so ask it to, and nothing else changes.
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
     }
   },
   unmount() { cancelRun = true; },
