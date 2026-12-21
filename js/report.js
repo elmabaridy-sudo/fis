@@ -56,6 +56,16 @@ export function buildReport({ match, team, players, events, physical, shape, occ
   };
 }
 
+// One ranking rule for every format. The report page, the workbook and the deck
+// must not disagree about who is first, so the order is computed once here.
+export function rankTop(rows, n = 3) {
+  return rows.map(row => {
+    const ph = row.physical;
+    const score = row.rating?.ok ? row.rating.rating : (ph ? ph.distance / 100 : 0);
+    return { row, ph, score };
+  }).filter(x => x.ph || x.row.rating?.ok).sort((a, b) => b.score - a.score).slice(0, n);
+}
+
 export function reportHTML(r) {
   const { match, team, rows, summary, physical, shape, occupancy, pressing, calib, provenance } = r;
   const date = match?.date ? new Date(match.date).toLocaleDateString('ar-EG') : '—';
@@ -78,11 +88,7 @@ export function reportHTML(r) {
   // were actually measured (the rating where one exists, otherwise distance and
   // sprints) and carries each player's error margin beside it, so a 3% lead is not
   // read as real when the margin is ±6%.
-  const ranked = rows.map(row => {
-    const ph = row.physical;
-    const score = row.rating?.ok ? row.rating.rating : (ph ? ph.distance / 100 : 0);
-    return { row, ph, score };
-  }).filter(x => x.ph || x.row.rating?.ok).sort((a, b) => b.score - a.score).slice(0, 3);
+  const ranked = rankTop(rows);
   const top3Rows = ranked.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(x.row.player.name)}</td>
       <td>${x.row.rating?.ok ? fmt(x.row.rating.rating, 1) : '—'}</td>
       <td>${x.ph ? fmt(x.ph.distance / 1000, 2) : '—'}</td>
@@ -293,8 +299,18 @@ export function workbookSheets(r) {
       p.thirdPct?.defensive ?? '', p.thirdPct?.middle ?? '', p.thirdPct?.final ?? '']);
   }
 
+  const topRows = [['#', 'اللاعب', 'التقييم', 'مسافة (كم)', 'أقصى سرعة (كم/س)', 'انطلاقات', 'هامش الخطأ (%)']];
+  for (const [i, x] of rankTop(rows).entries()) {
+    topRows.push([i + 1, x.row.player.name,
+      x.row.rating?.ok ? fmt(x.row.rating.rating, 1) : '',
+      x.ph ? fmt(x.ph.distance / 1000, 2) : '', x.ph ? fmt(x.ph.maxSpeed, 1) : '',
+      x.ph ? x.ph.sprints : '', x.ph ? x.ph.marginPct : '']);
+  }
+  if (topRows.length === 1) topRows.push(['—', 'مفيش بيانات كافية للترتيب', '', '', '', '', '']);
+
   const sheets = [
     { name: 'بيانات', rows: info },
+    { name: 'أفضل ٣', rows: topRows },
     { name: 'اللاعبون', rows: playerRows },
     { name: 'الأحداث', rows: eventRows },
     { name: 'البدني', rows: physicalRows },
@@ -315,6 +331,17 @@ export function deckSlides(r) {
       calib?.rms != null ? `خطأ المعايرة: ${fmt(calib.rms, 2)} م` : 'لا توجد معايرة مسجلة',
     ].filter(Boolean),
   });
+  {
+    const top = rankTop(rows);
+    slides.push({
+      title: 'أفضل ٣ بالقياس',
+      bullets: top.length
+        ? top.map((x, i) => `${i + 1}. ${x.row.player.name}` +
+            (x.ph ? ` — ${fmt(x.ph.distance / 1000, 2)} كم · أقصى سرعة ${fmt(x.ph.maxSpeed, 1)} كم/س · ±${x.ph.marginPct}%` : '') +
+            (x.row.rating?.ok ? ` · تقييم ${fmt(x.row.rating.rating, 1)}` : ''))
+        : ['مفيش بيانات كافية لترتيب اللاعبين'],
+    });
+  }
   if (summary) {
     slides.push({
       title: 'ملخص الأداء',
