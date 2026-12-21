@@ -463,7 +463,7 @@ export const settings = {
           <p class="muted small">${est ? `${bytes(est.usage)} مستخدمة من ${bytes(est.quota)}` : ''}</p>
           <div class="row" style="margin-top:8px">
             <button class="btn small" id="expJson">تصدير JSON</button>
-            ${shareOk ? '<button class="btn small ghost" id="shareJson">مشاركة النسخة (Drive / واتساب)</button>' : ''}
+            <button class="btn small ghost" id="shareJson">${shareOk ? 'مشاركة النسخة (Drive / واتساب)' : 'تنزيل النسخة (المشاركة مش مدعومة هنا)'}</button>
             <button class="btn small ghost" id="impJson">استيراد JSON</button>
             <button class="btn small ghost" id="persist">تثبيت البيانات</button>
           </div>
@@ -543,6 +543,8 @@ export const settings = {
       await refreshBackupLine();
       toast('تم تصدير نسخة — من غير ملف الفيديو', 'ok');
     });
+    // Always on screen: on a browser without file sharing it downloads the backup
+    // instead of hiding, so the button is never a dead end or a missing promise.
     $('#shareJson', root)?.addEventListener('click', async () => {
       try {
         const how = await backupShare();
