@@ -74,6 +74,22 @@ export function reportHTML(r) {
       <td>${rating.ok ? esc(rating.reasons.slice(0, 2).join(' · ')) : esc(rating.note ?? 'بيانات غير كافية')}</td>
     </tr>`).join('');
 
+  // A ranking is a reading aid, not a verdict: it orders players by the metrics that
+  // were actually measured (the rating where one exists, otherwise distance and
+  // sprints) and carries each player's error margin beside it, so a 3% lead is not
+  // read as real when the margin is ±6%.
+  const ranked = rows.map(row => {
+    const ph = row.physical;
+    const score = row.rating?.ok ? row.rating.rating : (ph ? ph.distance / 100 : 0);
+    return { row, ph, score };
+  }).filter(x => x.ph || x.row.rating?.ok).sort((a, b) => b.score - a.score).slice(0, 3);
+  const top3Rows = ranked.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(x.row.player.name)}</td>
+      <td>${x.row.rating?.ok ? fmt(x.row.rating.rating, 1) : '—'}</td>
+      <td>${x.ph ? fmt(x.ph.distance / 1000, 2) : '—'}</td>
+      <td>${x.ph ? fmt(x.ph.maxSpeed, 1) : '—'}</td>
+      <td>${x.ph ? x.ph.sprints : '—'}</td>
+      <td>${x.ph ? '±' + x.ph.marginPct + '%' : '—'}</td></tr>`).join('');
+
   const eventRows = r.events.slice(0, 200).map(e => `
     <tr><td>${timeFmt(e.t)}</td><td>${esc(EVENT_TYPES[e.type]?.name ?? e.type)}</td>
     <td>${esc(r.players.find(p => p.id === e.playerId)?.name ?? '—')}</td>
@@ -112,6 +128,10 @@ export function reportHTML(r) {
 <h2>الأداء الفردي</h2>
 <table><thead><tr><th>اللاعب</th><th>المركز</th><th>التقييم</th><th>أحداث</th><th>مسافة (كم)</th><th>أقصى سرعة</th><th>انطلاقات</th><th>هامش</th><th>مش محسوب (ث)</th><th>الأسباب</th></tr></thead>
 <tbody>${playerRows || '<tr><td colspan="10">لا يوجد لاعبون مرتبطون بهذه المباراة</td></tr>'}</tbody></table>
+
+<h2>أفضل ٣ بالقياس</h2>
+${top3Rows ? `<table><thead><tr><th>#</th><th>اللاعب</th><th>التقييم</th><th>مسافة (كم)</th><th>أقصى سرعة</th><th>انطلاقات</th><th>هامش</th></tr></thead><tbody>${top3Rows}</tbody></table>
+<p class="muted">الترتيب على المقاييس المقاسة بس (التقييم لو موجود، وإلا المسافة والانطلاقات) — مش حكم على اللاعب. الهامش جنب كل رقم: لو الفرق بين الأول والتاني أصغر من الهامش، الفرق مش حقيقي.</p>` : '<p class="muted">مفيش بيانات كافية لترتيب اللاعبين — لازم تتبع مربوط بلاعبين أول.</p>'}
 
 <h2>الأداء البدني</h2>
 ${teamStats ? `<p>متوسط المسافة ${fmt(teamStats[1].distance / 1000, 2)} كم · متوسط الانطلاقات ${fmt(teamStats[1].sprints, 1)} · هامش الخطأ ±${teamStats[1].margin}%</p>
