@@ -777,19 +777,33 @@ export const video = {
 
     $('#runTrack', root)?.addEventListener('click', async () => {
       if (!seeds.length) { toast('أضف هوية لاعب واحدة على الأقل', 'warn'); return; }
-      const fps = Number($('#trFps', root).value);
-      const from = Number($('#trFrom', root).value) || 0;
-      const to = Number($('#trTo', root).value) || await videoDuration(videoEl);
-      if (!(to > from)) {
-        toast('مدة الفيديو غير معروفة — اكتب نهاية المقطع بالثواني ثم شغّل التتبع', 'err', 6000);
-        return;
+      // The view re-renders when a seed is added or a calibration is saved, and this
+      // handler can end up holding a root that is no longer in the document: every
+      // scoped lookup then returns null, the click dies before the progress bar
+      // moves, and nothing is said on screen. Resolve from the live document in that
+      // case, and surface the error instead of failing quietly.
+      const R = () => (root && root.isConnected ? root : document);
+      try {
+        const fps = Number($('#trFps', R())?.value || 5);
+        const from = Number($('#trFrom', R())?.value) || 0;
+        const to = Number($('#trTo', R())?.value) || await videoDuration(videoEl || document.querySelector('video'));
+        if (!(to > from)) {
+          toast('مدة الفيديو غير معروفة — اكتب نهاية المقطع بالثواني ثم شغّل التتبع', 'err', 6000);
+          return;
+        }
+        const total = Math.floor((to - from) * fps);
+        if (total > 3000) { toast('المقطع طويل جدًا لهذه المعالجة — قلّل المدة أو معدل الإطارات', 'err'); return; }
+        running = true; cancelRun = false;
+        const runBtn = $('#runTrack', R()); if (runBtn) runBtn.disabled = true;
+        const stopBtn = $('#stopTrack', R()); if (stopBtn) stopBtn.style.display = '';
+        await runTracking({ fps, from, to, total, root: R() });
+      } catch (err) {
+        running = false;
+        const runBtn = $('#runTrack', R()); if (runBtn) runBtn.disabled = false;
+        const stopBtn = $('#stopTrack', R()); if (stopBtn) stopBtn.style.display = 'none';
+        toast('تعذر بدء التتبع: ' + (err?.message || String(err)), 'err', 8000);
+        console.error(err);
       }
-      const total = Math.floor((to - from) * fps);
-      if (total > 3000) { toast('المقطع طويل جدًا لهذه المعالجة — قلّل المدة أو معدل الإطارات', 'err'); return; }
-      running = true; cancelRun = false;
-      $('#runTrack', root).disabled = true;
-      $('#stopTrack', root).style.display = '';
-      await runTracking({ fps, from, to, total, root });
     });
     $('#stopTrack', root)?.addEventListener('click', () => { cancelRun = true; });
 
